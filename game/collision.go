@@ -1,5 +1,9 @@
 package game
 
+// maxStride is how far the ball moves between two collision checks. It has
+// to stay below the paddle width, or the ball could skip a paddle.
+const maxStride = 10
+
 // Wall represents which wall the ball has collided with.
 type Wall int
 
@@ -11,53 +15,63 @@ const (
 	NoWall
 )
 
-// handleBallCanvasCollision checks if the ball has hit any canvas boundary.
-// On collision, the ball's direction is inverted along the appropriate axis.
-// Returns which wall was hit, or NoWall if no collision occurred.
-func (g *Game) handleBallCanvasCollision() Wall {
-	bounds := g.ball.Canvas.Image.Bounds()
-	canvasWidth, canvasHeight := bounds.Dx(), bounds.Dy()
-
-	if g.ball.Pos.Y < 0 {
-		g.ball.Dir.InvertY()
-		return TopWall
-	}
-	if g.ball.Pos.X > float64(canvasWidth-g.ball.Diameter) {
-		g.ball.Dir.InvertX()
-		return RightWall
-	}
-	if g.ball.Pos.Y > float64(canvasHeight-g.ball.Diameter) {
-		g.ball.Dir.InvertY()
-		return BottomWall
-	}
-	if g.ball.Pos.X < 0 {
-		g.ball.Dir.InvertX()
-		return LeftWall
+// moveBall advances the ball by one tick in small strides and handles every
+// collision on the way. It returns the side wall if the ball got that far.
+func (g *Game) moveBall() Wall {
+	for distance := g.ball.Velocity; distance > 0; distance -= maxStride {
+		g.ball.Move(min(distance, maxStride))
+		if wall := g.handleBallCanvasCollision(); wall == LeftWall || wall == RightWall {
+			return wall
+		}
+		g.handleBallPaddleCollision()
 	}
 	return NoWall
 }
 
-// handleBallPaddleCollision checks if the ball overlaps with either paddle.
-// On hit, the ball's horizontal direction is inverted, a random vertical
-// perturbation is applied, and the ball speed increases.
+// handleBallCanvasCollision bounces the ball off the wall it has hit and
+// returns that wall, or NoWall. Side walls come first, they decide points.
+func (g *Game) handleBallCanvasCollision() Wall {
+	bounds := g.ball.Canvas.Image.Bounds()
+	maxX := float64(bounds.Dx() - g.ball.Diameter)
+	maxY := float64(bounds.Dy() - g.ball.Diameter)
+
+	switch {
+	case g.ball.Pos.X > maxX:
+		g.ball.Dir.InvertX()
+		return RightWall
+	case g.ball.Pos.X < 0:
+		g.ball.Dir.InvertX()
+		return LeftWall
+	case g.ball.Pos.Y < 0:
+		g.ball.Pos.Y = 0
+		g.ball.Dir.InvertY()
+		return TopWall
+	case g.ball.Pos.Y > maxY:
+		g.ball.Pos.Y = maxY
+		g.ball.Dir.InvertY()
+		return BottomWall
+	}
+	return NoWall
+}
+
+// handleBallPaddleCollision bounces the ball off the paddle it is heading
+// for. The new angle is slightly random and the ball gets faster.
 func (g *Game) handleBallPaddleCollision() {
-	ballPos := g.ball.Pos
-	leftPaddle := g.player.paddle
-	rightPaddle := g.npc.paddle
+	diameter := float64(g.ball.Diameter)
 
-	if ballPos.X <= leftPaddle.Pos.X+leftPaddle.Width &&
-		ballPos.Y <= leftPaddle.Pos.Y+leftPaddle.Height &&
-		ballPos.Y >= leftPaddle.Pos.Y {
-		g.ball.Dir.InvertX()
-		g.ball.Dir.Randomize()
-		g.ball.Velocity++
+	paddle := g.player.paddle
+	reached := g.ball.Pos.X <= paddle.Pos.X+paddle.Width
+	if g.ball.Dir.X > 0 {
+		paddle = g.npc.paddle
+		reached = g.ball.Pos.X+diameter >= paddle.Pos.X
 	}
 
-	if ballPos.X+float64(g.ball.Diameter) >= rightPaddle.Pos.X &&
-		ballPos.Y <= rightPaddle.Pos.Y+rightPaddle.Height &&
-		ballPos.Y >= rightPaddle.Pos.Y {
-		g.ball.Dir.InvertX()
-		g.ball.Dir.Randomize()
-		g.ball.Velocity++
+	if !reached ||
+		g.ball.Pos.Y+diameter < paddle.Pos.Y ||
+		g.ball.Pos.Y > paddle.Pos.Y+paddle.Height {
+		return
 	}
+	g.ball.Dir.InvertX()
+	g.ball.Dir.Randomize()
+	g.ball.Velocity++
 }

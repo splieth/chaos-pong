@@ -34,14 +34,12 @@ func newBall(canvas *types.Canvas, basePath string) Ball {
 	}
 }
 
-// Move advances the ball position by one tick. The direction vector is
-// normalized, scaled by velocity, applied to position, then re-normalized
-// so velocity changes don't affect direction.
-func (b *Ball) Move() {
+// Move advances the ball by distance along its direction.
+func (b *Ball) Move(distance float64) {
 	b.Dir.Normalize()
-	b.Dir.Multiply(b.Velocity)
-	b.Pos.Add(b.Dir)
-	b.Dir.Normalize()
+	offset := b.Dir
+	offset.Multiply(distance)
+	b.Pos.Add(offset)
 }
 
 // Draw renders the ball sprite onto its canvas at the current position.
