@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/splieth/chaos-pong/game"
+	"github.com/splieth/chaos-pong/ui"
 	"log"
 	"net/url"
 	"os"
@@ -13,10 +13,7 @@ import (
 	"strings"
 )
 
-var (
-	pong game.Game
-	id   string
-)
+var id string
 
 func move(c *websocket.Conn) {
 	if ebiten.IsKeyPressed(ebiten.KeyW) {
@@ -56,7 +53,6 @@ func main() {
 				case "s":
 					side := parts[1]
 					log.Println("I spuil auf der Seite " + side)
-					pong.StartGame(side)
 				}
 				if err != nil {
 					log.Println("read:", err)
@@ -76,13 +72,11 @@ func main() {
 	}()
 
 	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
-	basePath := os.Getenv("PWD")
-	pong = game.NewGame(1280, 720, basePath, "")
-
-	ebiten.SetWindowSize(1280, 720)
-	ebiten.SetWindowTitle("Chaos Pong!")
-
-	if err := ebiten.RunGame(&pong); err != nil {
+	pong, err := ui.New(os.Getenv("PWD"), "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := pong.Run(); err != nil {
 		log.Fatal(err)
 	}
 }
