@@ -1,12 +1,27 @@
 package chaos
 
-// ProviderFactory builds the actions for one scope. A scope names the
-// infrastructure they may hit: "left", "right" or "shared".
-type ProviderFactory func(scope string, cfg ProviderConfig) ([]Action, error)
+// Provider is a source of chaos actions.
+type Provider struct {
+	// Simulated providers never touch anything real. Simulation mode uses
+	// only these, the other modes use only the rest.
+	Simulated bool
+	// Actions lists the action names allowed in the config.
+	Actions []string
+	// New builds the configured actions. It must not change any resources.
+	New func(env Env, cfg ProviderConfig) ([]Action, error)
+}
 
-var providers = map[string]ProviderFactory{}
+// Env tells a provider what its actions may do.
+type Env struct {
+	// Scope names the infrastructure to hit: "left", "right" or "shared".
+	Scope string
+	// DryRun actions check what they would do and leave everything alone.
+	DryRun bool
+}
+
+var providers = map[string]Provider{}
 
 // RegisterProvider makes a provider available under name. Call it from init().
-func RegisterProvider(name string, factory ProviderFactory) {
-	providers[name] = factory
+func RegisterProvider(name string, provider Provider) {
+	providers[name] = provider
 }

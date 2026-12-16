@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/splieth/chaos-pong/chaos"
 	"github.com/splieth/chaos-pong/game/types"
 	"github.com/stretchr/testify/assert"
 )
@@ -248,4 +249,10 @@ func TestStartGame(t *testing.T) {
 	// then
 	assert.True(t, g.started)
 	assert.Equal(t, "left", g.player.side)
+}
+
+func TestModeColor_UnknownModeLooksLikeLive(t *testing.T) {
+	assert.Equal(t, modeColor(chaos.Live), modeColor("yolo"))
+	assert.NotEqual(t, modeColor(chaos.Live), modeColor(chaos.Simulation))
+	assert.NotEqual(t, modeColor(chaos.Live), modeColor(chaos.DryRun))
 }

@@ -11,96 +11,142 @@ import (
 )
 
 type fakeAction struct {
-	name   string
-	result Result
-	calls  *int
+	name    string
+	execute func(context.Context) Result
 }
 
-func (f fakeAction) Name() string { return f.name }
+func (f fakeAction) Name() string                       { return f.name }
+func (f fakeAction) Execute(ctx context.Context) Result { return f.execute(ctx) }
 
-func (f fakeAction) Execute(context.Context) Result {
-	if f.calls != nil {
-		*f.calls++
-	}
-	return f.result
-}
-
-// withProvider swaps the registry for one holding only this factory.
-func withProvider(t *testing.T, name string, factory ProviderFactory) {
+// withProviders swaps the registry for the duration of a test.
+func withProviders(t *testing.T, registry map[string]Provider) {
 	t.Helper()
 	old := providers
-	providers = map[string]ProviderFactory{}
+	providers = registry
 	t.Cleanup(func() { providers = old })
-	RegisterProvider(name, factory)
 }
 
-func configFor(name string, cfg ProviderConfig) *Config {
-	return &Config{Providers: map[string]ProviderConfig{name: cfg}}
+// recorder is a provider whose action reports the scope as its target.
+func recorder(simulated bool, envs *[]Env) Provider {
+	return Provider{
+		Simulated: simulated,
+		Actions:   []string{"boom"},
+		New: func(env Env, _ ProviderConfig) ([]Action, error) {
+			*envs = append(*envs, env)
+			return []Action{fakeAction{"boom", func(context.Context) Result {
+				return Succeeded(env.Scope, "")
+			}}}, nil
+		},
+	}
 }
 
-func TestNewEngine_PassesScopeAndConfigToFactory(t *testing.T) {
-	cfg := ProviderConfig{Enabled: true, Options: map[string]string{"region": "us-east-1"}}
-	var gotScope string
-	var gotCfg ProviderConfig
-	withProvider(t, "fake", func(scope string, cfg ProviderConfig) ([]Action, error) {
-		gotScope, gotCfg = scope, cfg
-		return nil, nil
-	})
-
-	_, err := NewEngine("left", configFor("fake", cfg))
-
-	require.NoError(t, err)
-	assert.Equal(t, "left", gotScope)
-	assert.Equal(t, cfg, gotCfg)
+func engineWith(execute func(context.Context) Result) *Engine {
+	return &Engine{timeout: time.Minute, actions: []providerAction{
+		{provider: "fake", action: fakeAction{"boom", execute}},
+	}}
 }
 
-func TestNewEngine_SkipsDisabledProvider(t *testing.T) {
-	withProvider(t, "fake", func(string, ProviderConfig) ([]Action, error) {
-		t.Fatal("factory of a disabled provider was called")
-		return nil, nil
-	})
+func TestNewEngines_ModePicksProviders(t *testing.T) {
+	tests := map[Mode]struct {
+		mock, cloud []Env
+	}{
+		Simulation: {mock: []Env{{Scope: "left"}, {Scope: "right"}}},
+		DryRun:     {cloud: []Env{{Scope: "left", DryRun: true}, {Scope: "right", DryRun: true}}},
+		Live:       {cloud: []Env{{Scope: "left"}, {Scope: "right"}}},
+	}
+	for mode, want := range tests {
+		t.Run(string(mode), func(t *testing.T) {
+			var mock, cloud []Env
+			withProviders(t, map[string]Provider{
+				"mock":  recorder(true, &mock),
+				"cloud": recorder(false, &cloud),
+			})
+			cfg := DefaultConfig()
+			cfg.Mode = mode
+			cfg.AllowLive = mode == Live
+			cfg.Providers = map[string]ProviderConfig{
+				"mock":  {Enabled: true, Actions: []string{"boom"}},
+				"cloud": {Enabled: true, Actions: []string{"boom"}},
+			}
 
-	_, err := NewEngine("left", configFor("fake", ProviderConfig{Enabled: false}))
+			_, err := NewEngines(cfg)
+
+			require.NoError(t, err)
+			assert.Equal(t, want.mock, mock)
+			assert.Equal(t, want.cloud, cloud)
+		})
+	}
+}
+
+func TestNewEngines_Infrastructure(t *testing.T) {
+	tests := map[Infrastructure]struct{ left, right string }{
+		Separate: {"left", "right"},
+		Shared:   {"shared", "shared"},
+	}
+	for infrastructure, want := range tests {
+		t.Run(string(infrastructure), func(t *testing.T) {
+			var envs []Env
+			withProviders(t, map[string]Provider{"mock": recorder(true, &envs)})
+			cfg := DefaultConfig()
+			cfg.Infrastructure = infrastructure
+			cfg.Providers = map[string]ProviderConfig{"mock": {Enabled: true}}
+
+			engines, err := NewEngines(cfg)
+
+			require.NoError(t, err)
+			assert.Equal(t, want.left, engines.Left.Random(context.Background()).Target)
+			assert.Equal(t, want.right, engines.Right.Random(context.Background()).Target)
+			assert.Equal(t, infrastructure == Shared, engines.Left == engines.Right)
+		})
+	}
+}
+
+func TestNewEngines_SkipsDisabledProvider(t *testing.T) {
+	var envs []Env
+	withProviders(t, map[string]Provider{"mock": recorder(true, &envs)})
+	cfg := DefaultConfig()
+	cfg.Providers = map[string]ProviderConfig{"mock": {Enabled: false}}
+
+	_, err := NewEngines(cfg)
 
 	assert.NoError(t, err)
+	assert.Empty(t, envs)
 }
 
-func TestNewEngine_UnknownProvider(t *testing.T) {
-	_, err := NewEngine("left", configFor("nope", ProviderConfig{Enabled: true}))
-	assert.ErrorContains(t, err, "unknown chaos provider: nope")
+func TestNewEngines_InvalidConfigBuildsNothing(t *testing.T) {
+	var envs []Env
+	withProviders(t, map[string]Provider{"cloud": recorder(false, &envs)})
+	cfg := DefaultConfig()
+	cfg.Mode = Live // without AllowLive
+	cfg.Providers = map[string]ProviderConfig{"cloud": {Enabled: true, Actions: []string{"boom"}}}
+
+	_, err := NewEngines(cfg)
+
+	assert.Error(t, err)
+	assert.Empty(t, envs)
 }
 
-func TestNewEngine_FactoryError(t *testing.T) {
+func TestNewEngines_ProviderError(t *testing.T) {
 	broken := errors.New("no credentials")
-	withProvider(t, "fake", func(string, ProviderConfig) ([]Action, error) {
-		return nil, broken
-	})
+	withProviders(t, map[string]Provider{"mock": {
+		Simulated: true,
+		New:       func(Env, ProviderConfig) ([]Action, error) { return nil, broken },
+	}})
+	for _, infrastructure := range []Infrastructure{Separate, Shared} {
+		cfg := DefaultConfig()
+		cfg.Infrastructure = infrastructure
+		cfg.Providers = map[string]ProviderConfig{"mock": {Enabled: true}}
 
-	_, err := NewEngine("left", configFor("fake", ProviderConfig{Enabled: true}))
+		_, err := NewEngines(cfg)
 
-	assert.ErrorIs(t, err, broken)
-}
-
-func TestEngine_KeepsScopesApart(t *testing.T) {
-	withProvider(t, "fake", func(scope string, _ ProviderConfig) ([]Action, error) {
-		return []Action{fakeAction{name: "boom", result: Succeeded(scope+"-server", "")}}, nil
-	})
-	cfg := configFor("fake", ProviderConfig{Enabled: true})
-
-	left, err := NewEngine("left", cfg)
-	require.NoError(t, err)
-	right, err := NewEngine("right", cfg)
-	require.NoError(t, err)
-
-	assert.Equal(t, "left-server", left.Random(context.Background()).Target)
-	assert.Equal(t, "right-server", right.Random(context.Background()).Target)
+		assert.ErrorIs(t, err, broken)
+		assert.ErrorContains(t, err, "mock")
+	}
 }
 
 func TestEngine_Random_CompletesResult(t *testing.T) {
 	for _, outcome := range []Result{Succeeded("i-1", "gone"), Failed("i-1", "still there")} {
-		engine := &Engine{actions: []providerAction{
-			{provider: "fake", action: fakeAction{name: "boom", result: outcome}},
-		}}
+		engine := engineWith(func(context.Context) Result { return outcome })
 		before := time.Now()
 
 		result := engine.Random(context.Background())
@@ -125,9 +171,7 @@ func TestEngine_Random_WithoutActions(t *testing.T) {
 
 func TestEngine_Random_CancelledContextSkipsAction(t *testing.T) {
 	calls := 0
-	engine := &Engine{actions: []providerAction{
-		{provider: "fake", action: fakeAction{name: "boom", calls: &calls}},
-	}}
+	engine := engineWith(func(context.Context) Result { calls++; return Result{} })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -137,4 +181,16 @@ func TestEngine_Random_CancelledContextSkipsAction(t *testing.T) {
 	assert.False(t, result.Success)
 	assert.Equal(t, "boom", result.Action)
 	assert.Equal(t, context.Canceled.Error(), result.Message)
+}
+
+func TestEngine_Random_TimesOut(t *testing.T) {
+	engine := engineWith(func(ctx context.Context) Result {
+		<-ctx.Done()
+		return Failed("", ctx.Err().Error())
+	})
+	engine.timeout = time.Millisecond
+
+	result := engine.Random(context.Background())
+
+	assert.Equal(t, context.DeadlineExceeded.Error(), result.Message)
 }

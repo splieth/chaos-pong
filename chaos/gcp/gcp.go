@@ -9,10 +9,13 @@ import (
 const instanceTerminateName = "instance-terminate"
 
 func init() {
-	chaos.RegisterProvider("gcp", newActions)
+	chaos.RegisterProvider("gcp", chaos.Provider{
+		Actions: []string{instanceTerminateName},
+		New:     newActions,
+	})
 }
 
-func newActions(_ string, cfg chaos.ProviderConfig) ([]chaos.Action, error) {
+func newActions(_ chaos.Env, cfg chaos.ProviderConfig) ([]chaos.Action, error) {
 	var actions []chaos.Action
 	if cfg.HasAction(instanceTerminateName) {
 		actions = append(actions, instanceTerminate{
