@@ -1,33 +1,37 @@
 package gcp
 
 import (
-	"slices"
+	"context"
 
 	"github.com/splieth/chaos-pong/chaos"
 )
 
+const instanceTerminateName = "instance-terminate"
+
 func init() {
-	chaos.RegisterProvider("gcp", newGCPChaos)
+	chaos.RegisterProvider("gcp", newActions)
 }
 
-func newGCPChaos(cfg chaos.ProviderConfig) []chaos.Chaos {
-	project := cfg.Options["project"]
-	zone := cfg.Options["zone"]
-
-	var fns []chaos.Chaos
-	if len(cfg.Actions) == 0 || slices.Contains(cfg.Actions, "instance-terminate") {
-		fns = append(fns, GCPInstanceTerminateChaos{project: project, zone: zone})
+func newActions(_ string, cfg chaos.ProviderConfig) ([]chaos.Action, error) {
+	var actions []chaos.Action
+	if cfg.HasAction(instanceTerminateName) {
+		actions = append(actions, instanceTerminate{
+			project: cfg.Options["project"],
+			zone:    cfg.Options["zone"],
+		})
 	}
-	return fns
+	return actions, nil
 }
 
-// GCPInstanceTerminateChaos is a placeholder for GCP Compute Engine instance termination.
-type GCPInstanceTerminateChaos struct {
+// instanceTerminate is a placeholder and always fails.
+type instanceTerminate struct {
 	project string
 	zone    string
 }
 
-func (g GCPInstanceTerminateChaos) Terminate() chaos.Result {
+func (instanceTerminate) Name() string { return instanceTerminateName }
+
+func (instanceTerminate) Execute(context.Context) chaos.Result {
 	// TODO: implement with cloud.google.com/go/compute SDK
-	return chaos.Result{Success: false, Message: "GCP chaos not yet implemented"}
+	return chaos.Failed("", "GCP chaos not yet implemented")
 }
