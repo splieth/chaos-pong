@@ -1,0 +1,104 @@
+// Package sim is the game itself: ball, paddles, collisions and score. It
+// knows nothing about windows, keyboards or chaos, so it also runs on a server.
+package sim
+
+import (
+	"math/rand/v2"
+
+	"github.com/splieth/chaos-pong/sim/geom"
+)
+
+// Size of the playing field. The origin is the top left corner.
+const (
+	FieldWidth  = 1180
+	FieldHeight = 570
+)
+
+// serveDelay is the pause after a point in ticks, one second at 60 TPS.
+const serveDelay = 60
+
+// Side is one end of the field and the player defending it.
+type Side string
+
+const (
+	Left  Side = "left"
+	Right Side = "right"
+)
+
+// Move is what a player wants to do with their paddle.
+type Move int
+
+const (
+	Up   Move = -1
+	Stay Move = 0
+	Down Move = 1
+)
+
+// Input holds the moves of both players for one tick.
+type Input struct {
+	Left, Right Move
+}
+
+// Events is what happened during one tick.
+type Events struct {
+	Missed Side // the player who let the ball through, empty if nobody did
+}
+
+// Score counts the points of each player.
+type Score struct {
+	Left, Right int
+}
+
+// Game is the complete state of a match.
+type Game struct {
+	Ball        Ball
+	Left, Right Paddle
+	Score       Score
+
+	serveIn int // ticks until the ball moves again
+	rng     *rand.Rand
+}
+
+// New starts a match. On the same CPU architecture, the same seed and the same
+// inputs always lead to the same match.
+func New(seed uint64) *Game {
+	return &Game{
+		Ball:  newBall(),
+		Left:  newPaddle(0),
+		Right: newPaddle(FieldWidth - paddleWidth),
+		rng:   rand.New(rand.NewPCG(seed, 0)),
+	}
+}
+
+// Step advances the match by one tick. The paddles keep moving while the
+// ball waits for the serve.
+func (g *Game) Step(in Input) Events {
+	g.Left.move(in.Left)
+	g.Right.move(in.Right)
+	if g.serveIn > 0 {
+		g.serveIn--
+		return Events{}
+	}
+
+	switch g.moveBall() {
+	case leftWall:
+		g.Score.Right++
+		g.serve()
+		return Events{Missed: Left}
+	case rightWall:
+		g.Score.Left++
+		g.serve()
+		return Events{Missed: Right}
+	}
+	return Events{}
+}
+
+// serve puts the ball back to the center at its initial speed, where it
+// waits for a moment.
+func (g *Game) serve() {
+	g.serveIn = serveDelay
+	g.Ball.Pos = center
+	g.Ball.Speed = initialBallSpeed
+}
+
+var center = geom.Vector{X: FieldWidth / 2, Y: FieldHeight / 2}

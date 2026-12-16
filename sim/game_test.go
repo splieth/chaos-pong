@@ -1,0 +1,194 @@
+package sim
+
+import (
+	"testing"
+
+	"github.com/splieth/chaos-pong/sim/geom"
+	"github.com/stretchr/testify/assert"
+)
+
+const (
+	leftFace  = paddleWidth
+	rightFace = FieldWidth - paddleWidth - BallSize // ball position when it touches
+)
+
+// --- Walls ---
+
+func TestBounceOffWall(t *testing.T) {
+	const maxX, maxY = FieldWidth - BallSize, FieldHeight - BallSize
+	tests := map[string]struct {
+		pos, dir geom.Vector
+		want     wall
+		wantY    float64
+		wantDir  geom.Vector
+	}{
+		"top":    {geom.Vector{X: 400, Y: -7}, geom.Vector{X: 1, Y: -1}, topWall, 0, geom.Vector{X: 1, Y: 1}},
+		"bottom": {geom.Vector{X: 400, Y: maxY + 7}, geom.Vector{X: 1, Y: 1}, bottomWall, maxY, geom.Vector{X: 1, Y: -1}},
+		"right":  {geom.Vector{X: maxX + 1, Y: 300}, geom.Vector{X: 1, Y: 1}, rightWall, 300, geom.Vector{X: -1, Y: 1}},
+		"left":   {geom.Vector{X: -1, Y: 300}, geom.Vector{X: -1, Y: 1}, leftWall, 300, geom.Vector{X: 1, Y: 1}},
+		"corner": {geom.Vector{X: -1, Y: -1}, geom.Vector{X: -1, Y: -1}, leftWall, -1, geom.Vector{X: 1, Y: -1}},
+		"none":   {geom.Vector{X: 400, Y: 300}, geom.Vector{X: 1, Y: 1}, noWall, 300, geom.Vector{X: 1, Y: 1}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			g := New(1)
+			g.Ball.Pos, g.Ball.Dir = tt.pos, tt.dir
+
+			assert.Equal(t, tt.want, g.bounceOffWall())
+			assert.Equal(t, tt.wantY, g.Ball.Pos.Y)
+			assert.Equal(t, tt.wantDir, g.Ball.Dir)
+		})
+	}
+}
+
+// --- Paddles ---
+
+func TestMoveBall_PaddleHits(t *testing.T) {
+	// Both paddles cover Y 100 to 250.
+	const above, below = 100 - BallSize, 250
+	left, right := geom.Vector{X: -1}, geom.Vector{X: 1}
+	tests := map[string]struct {
+		from  geom.Vector
+		dir   geom.Vector
+		speed float64
+		hit   bool
+	}{
+		"left, center":               {geom.Vector{X: leftFace + 5, Y: 170}, left, 10, true},
+		"left, bottom edge of ball":  {geom.Vector{X: leftFace + 5, Y: above + 1}, left, 10, true},
+		"left, top edge of ball":     {geom.Vector{X: leftFace + 5, Y: below - 1}, left, 10, true},
+		"left, just above":           {geom.Vector{X: leftFace + 5, Y: above - 1}, left, 10, false},
+		"left, just below":           {geom.Vector{X: leftFace + 5, Y: below + 1}, left, 10, false},
+		"left, not there yet":        {geom.Vector{X: leftFace + 25, Y: 170}, left, 10, false},
+		"left, flying away":          {geom.Vector{X: leftFace - 5, Y: 170}, right, 10, false},
+		"left, too fast to overlap":  {geom.Vector{X: leftFace + 75, Y: 170}, left, 200, true},
+		"left, paddle moved onto it": {geom.Vector{X: leftFace - 15, Y: 170}, left, 5, true},
+
+		"right, center":              {geom.Vector{X: rightFace - 5, Y: 170}, right, 10, true},
+		"right, bottom edge of ball": {geom.Vector{X: rightFace - 5, Y: above + 1}, right, 10, true},
+		"right, top edge of ball":    {geom.Vector{X: rightFace - 5, Y: below - 1}, right, 10, true},
+		"right, just above":          {geom.Vector{X: rightFace - 5, Y: above - 1}, right, 10, false},
+		"right, just below":          {geom.Vector{X: rightFace - 5, Y: below + 1}, right, 10, false},
+		"right, flying away":         {geom.Vector{X: rightFace + 5, Y: 170}, left, 10, false},
+		"right, too fast to overlap": {geom.Vector{X: rightFace - 75, Y: 170}, right, 200, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			g := New(1)
+			g.Left.Pos.Y, g.Right.Pos.Y = 100, 100
+			g.Ball = Ball{Pos: tt.from, Dir: tt.dir, Speed: tt.speed}
+
+			g.moveBall()
+
+			assert.Equal(t, tt.hit, g.Ball.Dir.X*tt.dir.X < 0)
+			if tt.hit {
+				assert.Equal(t, tt.speed+1, g.Ball.Speed)
+			} else {
+				assert.Equal(t, tt.speed, g.Ball.Speed)
+			}
+		})
+	}
+}
+
+func TestMoveBall_DiagonalMissIsAPoint(t *testing.T) {
+	// The straight line ends level with the paddle, but passes above it.
+	g := New(1)
+	g.Left.Pos.Y = 200
+	g.Ball = Ball{Pos: geom.Vector{X: 125, Y: 0}, Dir: geom.Vector{X: -1, Y: 1}, Speed: 300}
+
+	assert.Equal(t, leftWall, g.moveBall())
+}
+
+func TestMoveBall_FastBallBouncesOffTheWallIntoThePaddle(t *testing.T) {
+	g := New(1)
+	g.Ball = Ball{Pos: geom.Vector{X: 125, Y: 50}, Dir: geom.Vector{X: -1, Y: -1}, Speed: 150}
+
+	assert.Equal(t, noWall, g.moveBall())
+	assert.Positive(t, g.Ball.Dir.X)
+}
+
+func TestStep_FullHeightPaddlesNeverMiss(t *testing.T) {
+	for _, speed := range []float64{10, 26, 100, 1000} {
+		for seed := range uint64(5) {
+			g := New(seed)
+			g.Left.Height, g.Right.Height = FieldHeight, FieldHeight
+			g.Ball.Speed = speed
+
+			for range 500 {
+				g.Step(Input{})
+			}
+
+			assert.Equal(t, Score{}, g.Score, "speed %v, seed %d", speed, seed)
+		}
+	}
+}
+
+// --- Points and serve ---
+
+func TestStep_MissGivesTheOtherSideAPoint(t *testing.T) {
+	tests := map[Side]struct {
+		ball Ball
+		want Score
+	}{
+		Left:  {Ball{Pos: geom.Vector{X: 5, Y: 400}, Dir: geom.Vector{X: -1}, Speed: 20}, Score{Right: 1}},
+		Right: {Ball{Pos: geom.Vector{X: FieldWidth - BallSize - 5, Y: 400}, Dir: geom.Vector{X: 1}, Speed: 20}, Score{Left: 1}},
+	}
+	for side, tt := range tests {
+		t.Run(string(side), func(t *testing.T) {
+			g := New(1)
+			g.Ball = tt.ball
+
+			assert.Equal(t, Events{Missed: side}, g.Step(Input{}))
+			assert.Equal(t, tt.want, g.Score)
+			assert.Equal(t, center, g.Ball.Pos)
+			assert.EqualValues(t, initialBallSpeed, g.Ball.Speed)
+
+			// The ball waits and nothing counts twice, but the paddles move.
+			for range serveDelay {
+				assert.Equal(t, Events{}, g.Step(Input{Left: Down}))
+			}
+			assert.Equal(t, center, g.Ball.Pos)
+			assert.Positive(t, g.Left.Pos.Y)
+			assert.Equal(t, tt.want, g.Score)
+
+			g.Step(Input{})
+			assert.NotEqual(t, center, g.Ball.Pos)
+		})
+	}
+}
+
+func TestStep_NoEventsWhileTheBallIsInPlay(t *testing.T) {
+	assert.Equal(t, Events{}, New(1).Step(Input{}))
+}
+
+func TestStep_MovesEachPaddleOnItsOwn(t *testing.T) {
+	g := New(1)
+	g.Left.Pos.Y, g.Right.Pos.Y = 100, 100
+
+	g.Step(Input{Left: Up, Right: Down})
+
+	assert.Equal(t, 90.0, g.Left.Pos.Y)
+	assert.Equal(t, 110.0, g.Right.Pos.Y)
+}
+
+// --- Determinism ---
+
+// play runs a match in which both paddles follow the ball, so there are
+// plenty of random bounces.
+func play(seed uint64) *Game {
+	follow := func(p Paddle, b Ball) Move {
+		if b.Pos.Y < p.Pos.Y+p.Height/2 {
+			return Up
+		}
+		return Down
+	}
+	g := New(seed)
+	for range 3000 {
+		g.Step(Input{Left: follow(g.Left, g.Ball), Right: follow(g.Right, g.Ball)})
+	}
+	return g
+}
+
+func TestStep_SameSeedSameMatch(t *testing.T) {
+	assert.Equal(t, play(42), play(42))
+	assert.NotEqual(t, play(42).Ball, play(43).Ball)
+}

@@ -1,8 +1,9 @@
-package types
+// Package geom has the vector and line math for the simulation.
+package geom
 
 import (
 	"math"
-	"math/rand"
+	"math/rand/v2"
 )
 
 // Vector represents a 2D vector with X and Y components.
@@ -50,8 +51,8 @@ func (v *Vector) Normalize() {
 
 // Randomize adds a random perturbation to the Y component, pushing it
 // toward zero. This creates unpredictable deflection angles after paddle hits.
-func (v *Vector) Randomize() {
-	perturbation := rand.Float64()
+func (v *Vector) Randomize(rng *rand.Rand) {
+	perturbation := rng.Float64()
 	if v.Y > 0 {
 		v.Y -= perturbation
 	} else {

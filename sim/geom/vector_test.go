@@ -1,7 +1,8 @@
-package types
+package geom
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -183,7 +184,7 @@ func TestRandomize_PositiveY(t *testing.T) {
 	originalY := v.Y
 
 	// when
-	v.Randomize()
+	v.Randomize(rand.New(rand.NewPCG(1, 0)))
 
 	// then
 	assert.LessOrEqual(t, v.Y, originalY)
@@ -196,7 +197,7 @@ func TestRandomize_NegativeY(t *testing.T) {
 	originalY := v.Y
 
 	// when
-	v.Randomize()
+	v.Randomize(rand.New(rand.NewPCG(1, 0)))
 
 	// then
 	assert.GreaterOrEqual(t, v.Y, originalY)
