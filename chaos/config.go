@@ -2,6 +2,7 @@ package chaos
 
 import (
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -14,6 +15,12 @@ type ProviderConfig struct {
 	Enabled bool              `yaml:"enabled"`
 	Actions []string          `yaml:"actions"`
 	Options map[string]string `yaml:",inline"`
+}
+
+// HasAction reports whether the named action is configured. An empty list
+// means all of them.
+func (c ProviderConfig) HasAction(name string) bool {
+	return len(c.Actions) == 0 || slices.Contains(c.Actions, name)
 }
 
 func LoadConfig(path string) (*Config, error) {

@@ -47,72 +47,10 @@ func TestLoadConfig_FileNotFound(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestLoadAndRegister_DisabledProvider(t *testing.T) {
-	yaml := `providers:
-  testprovider:
-    enabled: false
-    actions:
-      - some-action
-`
-	path := filepath.Join(t.TempDir(), "chaos.yaml")
-	os.WriteFile(path, []byte(yaml), 0644)
+func TestProviderConfig_HasAction(t *testing.T) {
+	assert.True(t, ProviderConfig{}.HasAction("anything"))
 
-	// Reset global state
-	functions = nil
-
-	err := LoadAndRegister(path)
-	assert.NoError(t, err)
-	assert.Equal(t, 0, len(functions))
-}
-
-func TestLoadAndRegister_UnknownProvider(t *testing.T) {
-	yaml := `providers:
-  unknown:
-    enabled: true
-    actions:
-      - some-action
-`
-	path := filepath.Join(t.TempDir(), "chaos.yaml")
-	os.WriteFile(path, []byte(yaml), 0644)
-
-	// Reset global state
-	functions = nil
-
-	err := LoadAndRegister(path)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown chaos provider")
-}
-
-func TestLoadAndRegister_WithFactory(t *testing.T) {
-	yaml := `providers:
-  testprovider:
-    enabled: true
-    region: "us-east-1"
-    actions:
-      - test-action
-`
-	path := filepath.Join(t.TempDir(), "chaos.yaml")
-	os.WriteFile(path, []byte(yaml), 0644)
-
-	// Reset global state
-	functions = nil
-	oldProviders := providers
-	providers = map[string]ProviderFactory{}
-	defer func() { providers = oldProviders }()
-
-	RegisterProvider("testprovider", func(cfg ProviderConfig) []Chaos {
-		assert.Equal(t, "us-east-1", cfg.Options["region"])
-		assert.Equal(t, []string{"test-action"}, cfg.Actions)
-		return []Chaos{testChaos{}}
-	})
-
-	err := LoadAndRegister(path)
-	assert.NoError(t, err)
-	assert.Equal(t, 1, len(functions))
-}
-
-type testChaos struct{}
-
-func (t testChaos) Terminate() Result {
-	return Result{Success: true, Message: "test"}
+	cfg := ProviderConfig{Actions: []string{"a"}}
+	assert.True(t, cfg.HasAction("a"))
+	assert.False(t, cfg.HasAction("b"))
 }

@@ -78,8 +78,16 @@ providers:
 
 ### Adding a Provider
 
-Providers register themselves via `init()` using the factory pattern. To add a new provider, create a sub-package under `chaos/` that implements the `Chaos` interface and calls `chaos.RegisterProvider()`.
+Create a sub-package under `chaos/` and call `chaos.RegisterProvider()` from its `init()`. The factory you register gets a scope and the provider's config, and returns the `chaos.Action`s for that scope. The scope names the infrastructure the actions may hit: `left`, `right` or `shared`.
 
+```go
+type Action interface {
+    Name() string
+    Execute(ctx context.Context) Result
+}
+```
+
+`Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Return errors as a failed result so a broken action can't end the game.
 
 ## License
 
