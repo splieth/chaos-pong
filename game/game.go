@@ -5,7 +5,6 @@ import (
 	"log"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/golang/freetype/truetype"
 	"github.com/hajimehoshi/ebiten/v2"
@@ -24,6 +23,9 @@ const (
 	paddleHeight      = 150
 	player1           = "player1"
 	player2           = "player2"
+
+	// serveDelay is the pause after a point in ticks, one second at 60 TPS.
+	serveDelay = 60
 )
 
 // Game holds the complete state of a Chaos Pong match, including the ball,
@@ -40,6 +42,7 @@ type Game struct {
 	player       *Player
 	npc          *Player
 	mode         chaos.Mode
+	serveIn      int // ticks until the ball moves again
 }
 
 // NewGame creates a fully initialized game with the given screen dimensions.
@@ -101,21 +104,26 @@ func createScoreCanvas(screenWidth int, yCoordinate float64) types.Canvas {
 	return canvas
 }
 
-// Update advances the game state by one tick. It processes input, handles
-// collisions, updates scores, and moves the ball.
+// Update reads the input and advances the game by one tick.
 func (g *Game) Update() error {
 	handleExit()
 	if !g.started {
 		return nil
 	}
-	collidedWall := g.handleBallCanvasCollision()
-	leftPaddleOffset, rightPaddleOffset := getPaddleMoves()
-	g.player.Move(leftPaddleOffset)
-	g.npc.Move(rightPaddleOffset)
-	g.handleScores(collidedWall)
-	g.handleBallPaddleCollision()
-	g.ball.Move()
+	g.step(getPaddleMoves())
 	return nil
+}
+
+// step moves the paddles and the ball and updates the score. The paddles
+// keep moving while the ball waits for the serve.
+func (g *Game) step(left, right types.Vector) {
+	g.player.Move(left)
+	g.npc.Move(right)
+	if g.serveIn > 0 {
+		g.serveIn--
+		return
+	}
+	g.handleScores(g.moveBall())
 }
 
 // Draw renders the current game state onto the screen.
@@ -177,10 +185,10 @@ func modeColor(mode chaos.Mode) color.Color {
 	}
 }
 
-// reset pauses briefly, then moves the ball back to center and restores
-// its initial speed.
+// reset puts the ball back to the center at its initial speed, where it
+// waits for the serve.
 func (g *Game) reset() {
-	time.Sleep(1 * time.Second)
+	g.serveIn = serveDelay
 	g.ball.Pos = g.ballCanvas.Center
 	g.ball.Velocity = InitialBallSpeed
 }
