@@ -15,7 +15,7 @@ func TestInstanceTerminate_NotImplemented(t *testing.T) {
 }
 
 func TestNewActions_AllByDefault(t *testing.T) {
-	actions, err := newActions("left", chaos.ProviderConfig{
+	actions, err := newActions(chaos.Env{Scope: "left"}, chaos.ProviderConfig{
 		Options: map[string]string{"project": "test-project", "zone": "us-central1-a"},
 	})
 	assert.NoError(t, err)
@@ -23,7 +23,7 @@ func TestNewActions_AllByDefault(t *testing.T) {
 }
 
 func TestNewActions_Filtered(t *testing.T) {
-	actions, err := newActions("left", chaos.ProviderConfig{Actions: []string{"nonexistent-action"}})
+	actions, err := newActions(chaos.Env{Scope: "left"}, chaos.ProviderConfig{Actions: []string{"nonexistent-action"}})
 	assert.NoError(t, err)
 	assert.Empty(t, actions)
 }

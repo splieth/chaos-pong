@@ -24,8 +24,8 @@ build-all: build build-client build-server ## Build all binaries
 
 # ── Run ──────────────────────────────────────────────────────
 
-run: build ## Build and run the single-player game
-	@./$(BINARY_NAME)
+run: build ## Build and run the single-player game, flags go in ARGS
+	@./$(BINARY_NAME) $(ARGS)
 
 client: build-client ## Build and run the multiplayer client
 	@cd $(CLIENT_DIR) && ./$(CLIENT_DIR)

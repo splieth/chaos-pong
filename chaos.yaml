@@ -1,6 +1,20 @@
+# simulation: simulated providers only, never calls a cloud API
+# dry-run:    asks the cloud what would happen, destroys nothing
+# live:       destroys real resources, also needs the -live flag
+mode: simulation
+
+# separate: every player has their own resources
+# shared:   both players hit the same ones
+infrastructure: separate
+
+# Maximum time for a single action
+timeout: 10s
+
+# An empty or missing actions list means all actions. Live mode insists on
+# an explicit list.
 providers:
   aws:
-    enabled: true
+    enabled: false
     region: "eu-central-1"
     profile: "default"
     actions:

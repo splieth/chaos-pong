@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang/freetype/truetype"
@@ -11,6 +12,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/examples/resources/fonts"
 	"github.com/hajimehoshi/ebiten/v2/text"
+	"github.com/splieth/chaos-pong/chaos"
 	"github.com/splieth/chaos-pong/game/types"
 	"golang.org/x/image/font"
 )
@@ -37,12 +39,13 @@ type Game struct {
 	started      bool
 	player       *Player
 	npc          *Player
+	mode         chaos.Mode
 }
 
 // NewGame creates a fully initialized game with the given screen dimensions.
 // The ball is placed at the center of the play area and both players are
-// positioned at their respective sides.
-func NewGame(screenWidth, screenHeight int, basePath string) Game {
+// positioned at their respective sides. An empty mode is not displayed.
+func NewGame(screenWidth, screenHeight int, basePath string, mode chaos.Mode) Game {
 	ballCanvas := createBallCanvas(screenWidth, screenHeight)
 	scoreCanvas := createScoreCanvas(screenWidth, ballCanvas.Height+10+canvasPadding)
 
@@ -78,6 +81,7 @@ func NewGame(screenWidth, screenHeight int, basePath string) Game {
 		},
 		scoreFont: scoreFont,
 		started:   true,
+		mode:      mode,
 	}
 }
 
@@ -119,6 +123,7 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	g.ballCanvas.Fill()
 	g.scoreCanvas.Fill()
 	g.drawScores()
+	g.drawMode()
 	g.ball.Draw()
 	g.player.Draw()
 	g.npc.Draw()
@@ -149,6 +154,27 @@ func (g *Game) drawScores() {
 	score := strconv.Itoa(g.score[player1]) + ":" + strconv.Itoa(g.score[player2])
 	x := int(g.scoreCanvas.Width)/2 - 2*len(score)
 	text.Draw(g.scoreCanvas.Image, score, g.scoreFont, x, 25, color.White)
+}
+
+// drawMode shows the chaos mode at the left edge of the score canvas.
+func (g *Game) drawMode() {
+	if g.mode == "" {
+		return
+	}
+	text.Draw(g.scoreCanvas.Image, strings.ToUpper(string(g.mode)), g.scoreFont, 0, 25, modeColor(g.mode))
+}
+
+// modeColor gets redder the more damage a mode can do. Unknown modes count
+// as dangerous.
+func modeColor(mode chaos.Mode) color.Color {
+	switch mode {
+	case chaos.Simulation:
+		return color.RGBA{R: 0, G: 200, B: 0, A: 255}
+	case chaos.DryRun:
+		return color.RGBA{R: 255, G: 200, B: 0, A: 255}
+	default:
+		return color.RGBA{R: 255, G: 0, B: 0, A: 255}
+	}
 }
 
 // reset pauses briefly, then moves the ball back to center and restores

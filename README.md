@@ -57,28 +57,45 @@ The game begins once two clients are connected.
 
 ## Chaos Configuration
 
-Configure which cloud providers and actions to use in `chaos.yaml`:
+The game reads `chaos.yaml` from the current directory. Without that file it starts in simulation mode. To use another file:
 
-```yaml
-providers:
-  aws:
-    enabled: true
-    region: "eu-central-1"
-    profile: "default"
-    actions:
-      - ec2-instance-terminate
-      - ebs-destroy
-  gcp:
-    enabled: false
-    project: "my-project"
-    zone: "europe-west1-b"
-    actions:
-      - instance-terminate
+```bash
+make run ARGS="-config my-chaos.yaml"
 ```
+
+| Setting | Values | Default |
+|---|---|---|
+| `mode` | `simulation`, `dry-run`, `live` | `simulation` |
+| `infrastructure` | `separate` (each player has their own resources), `shared` (both hit the same ones) | `separate` |
+| `timeout` | Maximum time for one action, for example `10s` | `10s` |
+| `providers` | Cloud providers with their options and actions | none |
+
+[`chaos.yaml`](chaos.yaml) has an example for every provider. The game checks the config on startup and won't start if something is wrong with it.
+
+### Modes
+
+| Mode | Providers | What happens |
+|---|---|---|
+| `simulation` | simulated only | Never calls a cloud API |
+| `dry-run` | AWS, GCP | Asks the cloud whether the action would work, destroys nothing |
+| `live` | AWS, GCP | Destroys real resources |
+
+The active mode is shown at the bottom left of the game.
+
+There is no simulated provider yet ([#34](https://github.com/splieth/chaos-pong/issues/34)), GCP is only a placeholder, and scoring doesn't trigger chaos yet ([#5](https://github.com/splieth/chaos-pong/issues/5)).
+
+### Safety
+
+Live mode deletes things for good. Use an account where that is fine.
+
+- `mode: live` only works together with the `-live` flag, and every enabled provider has to list its actions.
+- AWS actions only touch resources with the tag `chaos-pong`. Its value is `left` or `right` for separate infrastructure and `shared` for a shared stage.
+- EBS volumes need the tag themselves. Tagging the instance is not enough. Terminating a tagged instance still deletes volumes that are set to "delete on termination", tagged or not.
+- Try `dry-run` with the same config first.
 
 ### Adding a Provider
 
-Create a sub-package under `chaos/` and call `chaos.RegisterProvider()` from its `init()`. The factory you register gets a scope and the provider's config, and returns the `chaos.Action`s for that scope. The scope names the infrastructure the actions may hit: `left`, `right` or `shared`.
+Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `main.go`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that builds the actions:
 
 ```go
 type Action interface {
@@ -86,6 +103,8 @@ type Action interface {
     Execute(ctx context.Context) Result
 }
 ```
+
+`New` gets the provider's config and a `chaos.Env`. `Env.Scope` names the infrastructure the actions may hit: `left`, `right` or `shared`. With `Env.DryRun` set, they must not change anything.
 
 `Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Return errors as a failed result so a broken action can't end the game.
 

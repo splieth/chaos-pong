@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/service/ec2"
 	"github.com/aws/aws-sdk-go/service/ec2/ec2iface"
@@ -14,130 +15,177 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeEC2 serves one instance per page and records destructive calls.
+// fakeEC2 serves one resource per page and records what it was asked to
+// destroy. Like AWS, it answers dry runs with a DryRunOperation error.
 type fakeEC2 struct {
 	ec2iface.EC2API
-	instances []*ec2.Instance
+	instances, volumes []string
 
 	listErr, terminateErr, detachErr, deleteErr error
 
-	filters                       []*ec2.Filter
+	filters                       map[string]string
 	terminated, detached, deleted []string
+	dryRuns                       int
 }
 
-func (f *fakeEC2) DescribeInstancesPagesWithContext(_ aws.Context, in *ec2.DescribeInstancesInput, fn func(*ec2.DescribeInstancesOutput, bool) bool, _ ...request.Option) error {
-	f.filters = in.Filters
-	for i, instance := range f.instances {
-		page := &ec2.DescribeInstancesOutput{
-			Reservations: []*ec2.Reservation{{Instances: []*ec2.Instance{instance}}},
-		}
-		if !fn(page, i == len(f.instances)-1) {
+func (f *fakeEC2) list(filters []*ec2.Filter, ids []string, page func(id string, last bool) bool) error {
+	f.filters = map[string]string{}
+	for _, filter := range filters {
+		f.filters[*filter.Name] = *filter.Values[0]
+	}
+	for i, id := range ids {
+		if !page(id, i == len(ids)-1) {
 			break
 		}
 	}
 	return f.listErr
 }
 
+func (f *fakeEC2) destroy(log *[]string, id *string, dryRun *bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if aws.BoolValue(dryRun) {
+		f.dryRuns++
+		return awserr.New("DryRunOperation", "Request would have succeeded, but DryRun flag is set.", nil)
+	}
+	*log = append(*log, *id)
+	return nil
+}
+
+func (f *fakeEC2) DescribeInstancesPagesWithContext(_ aws.Context, in *ec2.DescribeInstancesInput, fn func(*ec2.DescribeInstancesOutput, bool) bool, _ ...request.Option) error {
+	return f.list(in.Filters, f.instances, func(id string, last bool) bool {
+		return fn(&ec2.DescribeInstancesOutput{Reservations: []*ec2.Reservation{
+			{Instances: []*ec2.Instance{{InstanceId: aws.String(id)}}},
+		}}, last)
+	})
+}
+
+func (f *fakeEC2) DescribeVolumesPagesWithContext(_ aws.Context, in *ec2.DescribeVolumesInput, fn func(*ec2.DescribeVolumesOutput, bool) bool, _ ...request.Option) error {
+	return f.list(in.Filters, f.volumes, func(id string, last bool) bool {
+		return fn(&ec2.DescribeVolumesOutput{Volumes: []*ec2.Volume{{VolumeId: aws.String(id)}}}, last)
+	})
+}
+
 func (f *fakeEC2) TerminateInstancesWithContext(_ aws.Context, in *ec2.TerminateInstancesInput, _ ...request.Option) (*ec2.TerminateInstancesOutput, error) {
-	f.terminated = append(f.terminated, aws.StringValueSlice(in.InstanceIds)...)
-	return &ec2.TerminateInstancesOutput{}, f.terminateErr
+	return nil, f.destroy(&f.terminated, in.InstanceIds[0], in.DryRun, f.terminateErr)
 }
 
 func (f *fakeEC2) DetachVolumeWithContext(_ aws.Context, in *ec2.DetachVolumeInput, _ ...request.Option) (*ec2.VolumeAttachment, error) {
-	f.detached = append(f.detached, *in.VolumeId)
-	return &ec2.VolumeAttachment{}, f.detachErr
+	return nil, f.destroy(&f.detached, in.VolumeId, in.DryRun, f.detachErr)
 }
 
 func (f *fakeEC2) DeleteVolumeWithContext(_ aws.Context, in *ec2.DeleteVolumeInput, _ ...request.Option) (*ec2.DeleteVolumeOutput, error) {
-	f.deleted = append(f.deleted, *in.VolumeId)
-	return &ec2.DeleteVolumeOutput{}, f.deleteErr
+	return nil, f.destroy(&f.deleted, in.VolumeId, in.DryRun, f.deleteErr)
 }
 
-func instance(id string, volumes ...string) *ec2.Instance {
-	result := &ec2.Instance{InstanceId: aws.String(id)}
-	for _, volume := range volumes {
-		result.BlockDeviceMappings = append(result.BlockDeviceMappings, &ec2.InstanceBlockDeviceMapping{
-			Ebs: &ec2.EbsInstanceBlockDevice{VolumeId: aws.String(volume)},
-		})
-	}
-	return result
-}
+var (
+	live   = chaos.Env{Scope: "left"}
+	dryRun = chaos.Env{Scope: "left", DryRun: true}
+)
 
-func TestRunningInstances_ReadsAllPages(t *testing.T) {
-	client := &fakeEC2{instances: []*ec2.Instance{instance("i-1"), instance("i-2"), instance("i-3")}}
+func TestNewActions(t *testing.T) {
+	region := map[string]string{"region": "eu-central-1"}
 
-	instances, err := runningInstances(context.Background(), client)
-
+	actions, err := newActions(live, chaos.ProviderConfig{Options: region})
 	require.NoError(t, err)
-	assert.Len(t, instances, 3)
-	require.Len(t, client.filters, 1)
-	assert.Equal(t, "instance-state-name", *client.filters[0].Name)
-	assert.Equal(t, []string{"running"}, aws.StringValueSlice(client.filters[0].Values))
+	assert.Len(t, actions, 2)
+
+	actions, err = newActions(live, chaos.ProviderConfig{Options: region, Actions: []string{ebsDestroyName}})
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+	assert.Equal(t, ebsDestroyName, actions[0].Name())
+
+	_, err = newActions(live, chaos.ProviderConfig{})
+	assert.ErrorContains(t, err, "region is missing")
 }
 
-func TestInstanceTerminate(t *testing.T) {
-	client := &fakeEC2{instances: []*ec2.Instance{instance("i-1")}}
+func TestListing_OnlyFindsTaggedResourcesInUse(t *testing.T) {
+	client := &fakeEC2{instances: []string{"i-1", "i-2"}, volumes: []string{"vol-1", "vol-2"}}
 
-	result := instanceTerminate{client: client}.Execute(context.Background())
+	instances, err := runningInstances(context.Background(), client, "shared")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"i-1", "i-2"}, instances)
+	assert.Equal(t, map[string]string{"tag:chaos-pong": "shared", "instance-state-name": "running"}, client.filters)
 
-	assert.True(t, result.Success)
-	assert.Equal(t, "i-1", result.Target)
+	volumes, err := attachedVolumes(context.Background(), client, "shared")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"vol-1", "vol-2"}, volumes)
+	assert.Equal(t, map[string]string{"tag:chaos-pong": "shared", "attachment.status": "attached"}, client.filters)
+}
+
+func TestInstanceTerminate_Live(t *testing.T) {
+	client := &fakeEC2{instances: []string{"i-1"}}
+
+	result := instanceTerminate{client, live}.Execute(context.Background())
+
+	assert.Equal(t, chaos.Succeeded("i-1", "Terminated EC2 instance"), result)
 	assert.Equal(t, []string{"i-1"}, client.terminated)
+	assert.Equal(t, "left", client.filters["tag:chaos-pong"])
 }
 
-func TestInstanceTerminate_Failures(t *testing.T) {
-	broken := errors.New("denied")
-	tests := map[string]struct {
-		client  *fakeEC2
-		target  string
-		message string
-	}{
-		"no instances": {&fakeEC2{}, "", "no running instances"},
-		"list fails":   {&fakeEC2{listErr: broken}, "", "listing instances: denied"},
-		"terminate fails": {
-			&fakeEC2{instances: []*ec2.Instance{instance("i-1")}, terminateErr: broken},
-			"i-1", "terminating instance: denied",
-		},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			result := instanceTerminate{client: tt.client}.Execute(context.Background())
-			assert.Equal(t, chaos.Failed(tt.target, tt.message), result)
-		})
-	}
+func TestInstanceTerminate_DryRun(t *testing.T) {
+	client := &fakeEC2{instances: []string{"i-1"}}
+
+	result := instanceTerminate{client, dryRun}.Execute(context.Background())
+
+	assert.Equal(t, chaos.Succeeded("i-1", "Would terminate EC2 instance"), result)
+	assert.Equal(t, 1, client.dryRuns)
+	assert.Empty(t, client.terminated)
 }
 
-func TestEBSDestroy(t *testing.T) {
-	client := &fakeEC2{instances: []*ec2.Instance{instance("i-1"), instance("i-2", "vol-1")}}
+func TestEBSDestroy_Live(t *testing.T) {
+	client := &fakeEC2{volumes: []string{"vol-1"}}
 
-	result := ebsDestroy{client: client}.Execute(context.Background())
+	result := ebsDestroy{client, live}.Execute(context.Background())
 
-	assert.True(t, result.Success)
-	assert.Equal(t, "vol-1", result.Target)
+	assert.Equal(t, chaos.Succeeded("vol-1", "Destroyed EBS volume"), result)
 	assert.Equal(t, []string{"vol-1"}, client.detached)
 	assert.Equal(t, []string{"vol-1"}, client.deleted)
+	assert.Equal(t, "left", client.filters["tag:chaos-pong"])
 }
 
-func TestEBSDestroy_Failures(t *testing.T) {
-	broken := errors.New("denied")
-	withVolume := []*ec2.Instance{instance("i-1", "vol-1")}
+func TestEBSDestroy_DryRun(t *testing.T) {
+	client := &fakeEC2{volumes: []string{"vol-1"}}
+
+	result := ebsDestroy{client, dryRun}.Execute(context.Background())
+
+	assert.Equal(t, chaos.Succeeded("vol-1", "Would destroy EBS volume"), result)
+	assert.Equal(t, 2, client.dryRuns)
+	assert.Empty(t, client.detached)
+	assert.Empty(t, client.deleted)
+}
+
+func TestActions_Failures(t *testing.T) {
+	denied := errors.New("denied")
+	instances, volumes := []string{"i-1"}, []string{"vol-1"}
 	tests := map[string]struct {
-		client  *fakeEC2
-		target  string
-		message string
+		client *fakeEC2
+		action func(ec2iface.EC2API, chaos.Env) chaos.Action
+		want   chaos.Result
 	}{
-		"no volumes":   {&fakeEC2{instances: []*ec2.Instance{instance("i-1")}}, "", "no attached EBS volumes"},
-		"list fails":   {&fakeEC2{listErr: broken}, "", "listing instances: denied"},
-		"detach fails": {&fakeEC2{instances: withVolume, detachErr: broken}, "vol-1", "detaching volume: denied"},
-		"delete fails": {&fakeEC2{instances: withVolume, deleteErr: broken}, "vol-1", "deleting volume: denied"},
+		"no instances":    {&fakeEC2{}, newTerminate, chaos.Failed("", "no running instances tagged chaos-pong=left")},
+		"list instances":  {&fakeEC2{listErr: denied}, newTerminate, chaos.Failed("", "listing instances: denied")},
+		"terminate fails": {&fakeEC2{instances: instances, terminateErr: denied}, newTerminate, chaos.Failed("i-1", "terminating instance: denied")},
+		"no volumes":      {&fakeEC2{}, newDestroy, chaos.Failed("", "no attached EBS volumes tagged chaos-pong=left")},
+		"list volumes":    {&fakeEC2{listErr: denied}, newDestroy, chaos.Failed("", "listing volumes: denied")},
+		"detach fails":    {&fakeEC2{volumes: volumes, detachErr: denied}, newDestroy, chaos.Failed("vol-1", "detaching volume: denied")},
+		"delete fails":    {&fakeEC2{volumes: volumes, deleteErr: denied}, newDestroy, chaos.Failed("vol-1", "deleting volume: denied")},
 	}
 	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			result := ebsDestroy{client: tt.client}.Execute(context.Background())
-			assert.Equal(t, chaos.Failed(tt.target, tt.message), result)
-			if tt.client.detachErr != nil {
+		for _, env := range []chaos.Env{live, dryRun} {
+			t.Run(name, func(t *testing.T) {
+				assert.Equal(t, tt.want, tt.action(tt.client, env).Execute(context.Background()))
 				assert.Empty(t, tt.client.deleted)
-			}
-		})
+			})
+		}
 	}
+}
+
+func newTerminate(client ec2iface.EC2API, env chaos.Env) chaos.Action {
+	return instanceTerminate{client, env}
+}
+
+func newDestroy(client ec2iface.EC2API, env chaos.Env) chaos.Action {
+	return ebsDestroy{client, env}
 }

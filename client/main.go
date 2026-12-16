@@ -77,7 +77,7 @@ func main() {
 
 	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
 	basePath := os.Getenv("PWD")
-	pong = game.NewGame(1280, 720, basePath)
+	pong = game.NewGame(1280, 720, basePath, "")
 
 	ebiten.SetWindowSize(1280, 720)
 	ebiten.SetWindowTitle("Chaos Pong!")
