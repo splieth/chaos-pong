@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"image/color"
 	"log"
-	"strings"
 
 	"github.com/golang/freetype/truetype"
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/examples/resources/fonts"
 	"github.com/hajimehoshi/ebiten/v2/text"
+	"github.com/hajimehoshi/ebiten/v2/vector"
 	"github.com/splieth/chaos-pong/chaos"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/sim"
@@ -26,6 +26,8 @@ const (
 
 	screenWidth  = sim.FieldWidth + 2*padding
 	screenHeight = sim.FieldHeight + 2*padding + scoreHeight
+
+	flashTicks = 45 // how long a hit lights up the field
 )
 
 var (
@@ -37,17 +39,17 @@ var (
 // Game shows a match in a window. It implements ebiten.Game.
 type Game struct {
 	match *match.Match
-	mode  chaos.Mode
 	done  <-chan struct{}
+	flash map[sim.Side]int // ticks left
 
 	field, scoreboard Canvas
 	ball, left, right *ebiten.Image
 	font              font.Face
+	panel             *panel // nil without chaos
 }
 
-// New sets up the window for a match. Images are loaded from basePath. An empty
-// mode is not displayed.
-func New(basePath string, match *match.Match, mode chaos.Mode) (*Game, error) {
+// New sets up the window for a match. Images are loaded from basePath.
+func New(basePath string, match *match.Match) (*Game, error) {
 	ball, _, err := ebitenutil.NewImageFromFile(basePath + "/resources/ball.png")
 	if err != nil {
 		return nil, fmt.Errorf("loading ball image: %w", err)
@@ -60,28 +62,48 @@ func New(basePath string, match *match.Match, mode chaos.Mode) (*Game, error) {
 	scoreboard := NewCanvas(geom.Vector{X: padding, Y: padding + sim.FieldHeight + 10}, sim.FieldWidth, scoreHeight)
 	scoreboard.Color = color.Black
 
-	return &Game{
+	game := &Game{
 		match:      match,
-		mode:       mode,
+		flash:      map[sim.Side]int{},
 		field:      NewCanvas(geom.Vector{X: padding, Y: padding}, sim.FieldWidth, sim.FieldHeight),
 		scoreboard: scoreboard,
 		ball:       ball,
-		left:       paddleImage(match.Game.Left, red),
-		right:      paddleImage(match.Game.Right, green),
-		font: truetype.NewFace(tt, &truetype.Options{
-			Size:    24,
-			DPI:     72,
-			Hinting: font.HintingFull,
-		}),
-	}, nil
+		left:       paddleImage(match.Game.Left, sideColor(sim.Left)),
+		right:      paddleImage(match.Game.Right, sideColor(sim.Right)),
+		font:       newFace(tt, 24),
+	}
+	if match.Status().Mode != "" {
+		game.panel = newPanel(geom.Vector{X: screenWidth, Y: padding}, game.font, newFace(tt, 16))
+	}
+	return game, nil
+}
+
+func newFace(tt *truetype.Font, size float64) font.Face {
+	return truetype.NewFace(tt, &truetype.Options{Size: size, DPI: 72, Hinting: font.HintingFull})
 }
 
 // Run opens the window and blocks until it is closed or ctx is done.
 func (g *Game) Run(ctx context.Context) error {
 	g.done = ctx.Done()
-	ebiten.SetWindowSize(screenWidth, screenHeight)
+	width, height := g.Layout(0, 0)
+	if monitor := ebiten.Monitor(); monitor != nil {
+		monitorWidth, monitorHeight := monitor.Size()
+		width, height = fitWindow(width, height, monitorWidth, monitorHeight)
+	}
+	ebiten.SetWindowSize(width, height)
+	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetWindowTitle("Chaos Pong!")
 	return ebiten.RunGame(g)
+}
+
+// fitWindow shrinks a window that would cover more than 90% of the monitor. It
+// keeps the aspect ratio.
+func fitWindow(width, height, monitorWidth, monitorHeight int) (int, int) {
+	scale := min(1, 0.9*float64(monitorWidth)/float64(width), 0.9*float64(monitorHeight)/float64(height))
+	if scale <= 0 {
+		return width, height
+	}
+	return int(float64(width) * scale), int(float64(height) * scale)
 }
 
 // Update reads the keyboard and advances the match by one tick.
@@ -94,15 +116,33 @@ func (g *Game) Update() error {
 	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
+	for side := range g.flash {
+		g.flash[side] = max(0, g.flash[side]-1)
+	}
 	for _, hit := range g.match.Step(readInput()) {
 		log.Println(hit)
+		g.startFlash(hit)
 	}
 	return nil
+}
+
+// startFlash lights up the side that lost a resource. A shared stage belongs to
+// both sides.
+func (g *Game) startFlash(hit match.Hit) {
+	if !hit.Result.Success || hit.Repeated {
+		return
+	}
+	g.flash[hit.Player] = flashTicks
+	if g.match.Status().Infrastructure == chaos.Shared {
+		g.flash[sim.Left], g.flash[sim.Right] = flashTicks, flashTicks
+	}
 }
 
 // Draw renders the match onto the screen.
 func (g *Game) Draw(screen *ebiten.Image) {
 	g.field.Fill()
+	g.drawFlash(sim.Left, 0)
+	g.drawFlash(sim.Right, sim.FieldWidth/2)
 	drawAt(g.field, g.ball, g.match.Game.Ball.Pos)
 	drawAt(g.field, g.left, g.match.Game.Left.Pos)
 	drawAt(g.field, g.right, g.match.Game.Right.Pos)
@@ -110,40 +150,35 @@ func (g *Game) Draw(screen *ebiten.Image) {
 
 	g.scoreboard.Fill()
 	g.drawScore()
-	g.drawMode()
 	g.scoreboard.Draw(screen)
+
+	if g.panel != nil {
+		g.panel.draw(screen, g.match)
+	}
 }
 
 // Layout returns the logical screen size. Ebiten scales it to the window.
 func (g *Game) Layout(_, _ int) (int, int) {
-	return screenWidth, screenHeight
+	if g.panel == nil {
+		return screenWidth, screenHeight
+	}
+	return screenWidth + panelWidth + padding, screenHeight
+}
+
+// drawFlash fades out over time. It sits behind the ball, so the game stays
+// playable.
+func (g *Game) drawFlash(side sim.Side, x float32) {
+	if g.flash[side] == 0 {
+		return
+	}
+	clr := color.NRGBA{R: 255, G: 60, A: uint8(160 * g.flash[side] / flashTicks)}
+	vector.FillRect(g.field.Image, x, 0, sim.FieldWidth/2, sim.FieldHeight, clr, false)
 }
 
 func (g *Game) drawScore() {
 	score := fmt.Sprintf("%d:%d", g.match.Game.Score.Left, g.match.Game.Score.Right)
 	x := int(g.scoreboard.Width)/2 - 2*len(score)
 	text.Draw(g.scoreboard.Image, score, g.font, x, 25, color.White)
-}
-
-// drawMode shows the chaos mode at the left edge of the scoreboard.
-func (g *Game) drawMode() {
-	if g.mode == "" {
-		return
-	}
-	text.Draw(g.scoreboard.Image, strings.ToUpper(string(g.mode)), g.font, 0, 25, modeColor(g.mode))
-}
-
-// modeColor gets redder the more damage a mode can do. Unknown modes count
-// as dangerous.
-func modeColor(mode chaos.Mode) color.Color {
-	switch mode {
-	case chaos.Simulation:
-		return color.RGBA{G: 200, A: 255}
-	case chaos.DryRun:
-		return yellow
-	default:
-		return red
-	}
 }
 
 func paddleImage(paddle sim.Paddle, clr color.Color) *ebiten.Image {

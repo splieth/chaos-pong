@@ -80,13 +80,17 @@ make run ARGS="-config my-chaos.yaml"
 | `dry-run` | AWS, GCP | Asks the cloud whether the action would work, destroys nothing |
 | `live` | AWS, GCP | Destroys real resources |
 
-The active mode is shown at the bottom left of the game.
+The active mode is shown at the top of the chaos panel next to the field.
 
 GCP is only a placeholder.
 
 ### What Happens on a Miss
 
-Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. The results show up in the terminal:
+Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
+
+The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. Only the mock provider can count its resources so far, with the others the health is unknown.
+
+Everything also goes to the terminal:
 
 ```
 left missed: Terminated instance i-083539d437c144fed

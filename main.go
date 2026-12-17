@@ -32,13 +32,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid chaos config:\n%v", err)
 	}
-	status, err := engine.Status(context.Background())
+	pong, err := match.New(sim.New(rand.Uint64()), engine)
 	if err != nil {
 		log.Fatal(err)
 	}
-
-	pong := match.New(sim.New(rand.Uint64()), engine)
-	game, err := ui.New(os.Getenv("PWD"), pong, status.Mode)
+	game, err := ui.New(os.Getenv("PWD"), pong)
 	if err != nil {
 		log.Fatal(err)
 	}

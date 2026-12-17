@@ -2,6 +2,7 @@ package match
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -17,6 +18,7 @@ import (
 // fakeChaos records all events and answers with trigger.
 type fakeChaos struct {
 	trigger func(ctx context.Context, event chaos.Event) chaos.Result
+	status  func() (chaos.Status, error) // optional
 
 	mu     sync.Mutex
 	events []chaos.Event
@@ -27,6 +29,20 @@ func (f *fakeChaos) Trigger(ctx context.Context, event chaos.Event) chaos.Result
 	f.events = append(f.events, event)
 	f.mu.Unlock()
 	return f.trigger(ctx, event)
+}
+
+func (f *fakeChaos) Status(context.Context) (chaos.Status, error) {
+	if f.status == nil {
+		return chaos.Status{}, nil
+	}
+	return f.status()
+}
+
+func newMatch(t *testing.T, engine Chaos) *Match {
+	t.Helper()
+	m, err := New(sim.New(1), engine)
+	require.NoError(t, err)
+	return m
 }
 
 // destroy destroys a different resource for every event.
@@ -63,7 +79,7 @@ func settle(m *Match) []Hit {
 func TestStep_OneEventPerMiss(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		engine := &fakeChaos{trigger: destroy}
-		m := New(sim.New(1), engine)
+		m := newMatch(t, engine)
 		defer m.Close()
 
 		m.Step(sim.Input{})
@@ -93,7 +109,7 @@ func TestStep_OneEventPerMiss(t *testing.T) {
 
 func TestStep_ReturnsFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := New(sim.New(1), &fakeChaos{trigger: func(context.Context, chaos.Event) chaos.Result {
+		m := newMatch(t, &fakeChaos{trigger: func(context.Context, chaos.Event) chaos.Result {
 			return chaos.Failed("i-1", "access denied")
 		}})
 		defer m.Close()
@@ -110,7 +126,7 @@ func TestStep_ReturnsFailures(t *testing.T) {
 
 func TestStep_DoesNotWaitForSlowChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := New(sim.New(1), &fakeChaos{trigger: hang})
+		m := newMatch(t, &fakeChaos{trigger: hang})
 		defer m.Close()
 
 		missBall(m, sim.Left)
@@ -131,7 +147,7 @@ func TestStep_DoesNotWaitForSlowChaos(t *testing.T) {
 
 func TestDamage_CountsEachResourceOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := New(sim.New(1), &fakeChaos{trigger: func(context.Context, chaos.Event) chaos.Result {
+		m := newMatch(t, &fakeChaos{trigger: func(context.Context, chaos.Event) chaos.Result {
 			return chaos.Succeeded("i-1", "Terminated instance")
 		}})
 		defer m.Close()
@@ -150,11 +166,66 @@ func TestDamage_CountsEachResourceOnce(t *testing.T) {
 	})
 }
 
+func TestStatus_FollowsTheHits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remaining, failing := 3, false
+		engine := &fakeChaos{trigger: destroy, status: func() (chaos.Status, error) {
+			if failing {
+				return chaos.Status{}, errors.New("no permission")
+			}
+			return chaos.Status{Mode: chaos.Live, Players: map[string]chaos.Resources{
+				"left": {Total: 3, Remaining: remaining},
+			}}, nil
+		}}
+		m := newMatch(t, engine)
+		defer m.Close()
+		assert.Equal(t, 3, m.Status().Players["left"].Remaining)
+
+		remaining = 2
+		missBall(m, sim.Left)
+		settle(m)
+		assert.Equal(t, 2, m.Status().Players["left"].Remaining)
+
+		failing = true
+		missBall(m, sim.Left)
+		settle(m)
+		assert.Equal(t, chaos.Live, m.Status().Mode)
+		_, known := m.Status().Players["left"].Health()
+		assert.False(t, known, "better unknown than outdated")
+	})
+}
+
+func TestNew_StatusFails(t *testing.T) {
+	_, err := New(sim.New(1), &fakeChaos{status: func() (chaos.Status, error) {
+		return chaos.Status{}, errors.New("no permission")
+	}})
+	assert.ErrorContains(t, err, "no permission")
+}
+
+func TestHits_StartEmptyForEveryMatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := newMatch(t, &fakeChaos{trigger: destroy})
+		missBall(first, sim.Left)
+		settle(first)
+		missBall(first, sim.Right)
+		first.Close()
+
+		require.Len(t, first.Hits(), 2, "hits from Close count too")
+		assert.Equal(t, sim.Left, first.Hits()[0].Player)
+		assert.Equal(t, sim.Right, first.Hits()[1].Player)
+
+		second := newMatch(t, &fakeChaos{trigger: destroy})
+		defer second.Close()
+		assert.Empty(t, second.Hits())
+		assert.Zero(t, second.Damage(sim.Left))
+	})
+}
+
 func TestClose(t *testing.T) {
 	// synctest fails if the worker is still around at the end.
 	synctest.Test(t, func(t *testing.T) {
 		engine := &fakeChaos{trigger: hang}
-		m := New(sim.New(1), engine)
+		m := newMatch(t, engine)
 		missBall(m, sim.Left)
 		missBall(m, sim.Right)
 
@@ -171,7 +242,7 @@ func TestClose(t *testing.T) {
 }
 
 func TestMatch_WithoutChaos(t *testing.T) {
-	m := New(sim.New(1), nil)
+	m := newMatch(t, nil)
 
 	assert.Empty(t, missBall(m, sim.Left))
 	assert.Equal(t, 1, m.Game.Score.Right)
@@ -188,7 +259,7 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 	total := before.Players[string(sim.Left)].Total
 
 	synctest.Test(t, func(t *testing.T) {
-		m := New(sim.New(1), engine)
+		m := newMatch(t, engine)
 		defer m.Close()
 
 		for range total {
