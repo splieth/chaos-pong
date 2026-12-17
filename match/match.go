@@ -5,6 +5,7 @@ package match
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/splieth/chaos-pong/chaos"
@@ -17,6 +18,7 @@ const queueSize = 16
 // Chaos breaks things. It is implemented by chaos.Engine.
 type Chaos interface {
 	Trigger(ctx context.Context, event chaos.Event) chaos.Result
+	Status(ctx context.Context) (chaos.Status, error)
 }
 
 // Hit is what a missed ball did to the infrastructure.
@@ -48,13 +50,15 @@ func (h Hit) String() string {
 type Match struct {
 	Game *sim.Game
 
+	status    chaos.Status
+	hits      []Hit // all of them, oldest first
 	damage    map[sim.Side]int
 	destroyed map[resource]bool
 	misses    int
 
-	queue  chan miss // nil without chaos
-	hits   chan Hit
-	cancel context.CancelFunc
+	queue   chan miss // nil without chaos
+	reports chan report
+	cancel  context.CancelFunc
 }
 
 type miss struct {
@@ -62,36 +66,58 @@ type miss struct {
 	player sim.Side
 }
 
+// report is what the worker sends back for each miss.
+type report struct {
+	hit    Hit
+	status chaos.Status // after the hit
+}
+
 type resource struct {
 	provider, target string
 }
 
 // New starts the chaos worker, Close stops it. Without engine, misses have no
-// consequences.
-func New(game *sim.Game, engine Chaos) *Match {
+// consequences. Every match needs a new game and a new engine.
+func New(game *sim.Game, engine Chaos) (*Match, error) {
 	m := &Match{
 		Game:      game,
 		damage:    map[sim.Side]int{},
 		destroyed: map[resource]bool{},
 	}
 	if engine == nil {
-		return m
+		return m, nil
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	status, err := engine.Status(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	m.status = status
 	m.cancel = cancel
 	m.queue = make(chan miss, queueSize)
-	m.hits = make(chan Hit, queueSize)
-	go work(ctx, engine, m.queue, m.hits)
-	return m
+	m.reports = make(chan report, queueSize)
+	go work(ctx, engine, status, m.queue, m.reports)
+	return m, nil
 }
 
 // work handles one miss after the other until the queue is closed.
-func work(ctx context.Context, engine Chaos, queue <-chan miss, hits chan<- Hit) {
-	defer close(hits)
+func work(ctx context.Context, engine Chaos, status chaos.Status, queue <-chan miss, reports chan<- report) {
+	defer close(reports)
 	for miss := range queue {
 		event := chaos.Event{ID: miss.id, Player: string(miss.player)}
-		hits <- Hit{Player: miss.player, Result: engine.Trigger(ctx, event)}
+		hit := Hit{Player: miss.player, Result: engine.Trigger(ctx, event)}
+
+		if current, err := engine.Status(ctx); err == nil {
+			status = current
+		} else {
+			status.Players = nil // better unknown than outdated
+			if ctx.Err() == nil {
+				log.Printf("reading the chaos status: %v", err)
+			}
+		}
+		reports <- report{hit: hit, status: status}
 	}
 }
 
@@ -103,7 +129,7 @@ func (m *Match) Step(in sim.Input) []Hit {
 		return nil
 	}
 
-	var hits []Hit
+	seen := len(m.hits)
 	if missed != "" {
 		m.misses++
 		select {
@@ -111,18 +137,26 @@ func (m *Match) Step(in sim.Input) []Hit {
 		default:
 			result := chaos.Failed("", "too much chaos at once")
 			result.Timestamp = time.Now()
-			hits = append(hits, Hit{Player: missed, Result: result})
+			m.record(Hit{Player: missed, Result: result})
 		}
 	}
 	for {
 		select {
-		case hit := <-m.hits:
-			hits = append(hits, m.count(hit))
+		case report := <-m.reports:
+			m.status = report.status
+			m.record(report.hit)
 		default:
-			return hits
+			return m.hits[seen:]
 		}
 	}
 }
+
+// Status is the infrastructure after the latest hit. Its mode is empty in a
+// match without chaos.
+func (m *Match) Status() chaos.Status { return m.status }
+
+// Hits returns all hits of the match, oldest first.
+func (m *Match) Hits() []Hit { return m.hits }
 
 // Damage is the number of resources a player has destroyed by missing balls. A
 // dry run counts as if it were real.
@@ -137,25 +171,25 @@ func (m *Match) Close() []Hit {
 	m.cancel()
 	close(m.queue)
 
-	var hits []Hit
-	for hit := range m.hits {
-		hits = append(hits, m.count(hit))
+	seen := len(m.hits)
+	for report := range m.reports {
+		m.status = report.status
+		m.record(report.hit)
 	}
 	m.queue = nil
-	return hits
+	return m.hits[seen:]
 }
 
-// count adds the hit to the damage unless the resource was gone already.
-func (m *Match) count(hit Hit) Hit {
-	if !hit.Result.Success {
-		return hit
+// record adds a hit to the match. It counts as damage unless the resource was
+// gone already.
+func (m *Match) record(hit Hit) {
+	if hit.Result.Success {
+		target := resource{provider: hit.Result.Provider, target: hit.Result.Target}
+		hit.Repeated = m.destroyed[target]
+		if !hit.Repeated {
+			m.destroyed[target] = true
+			m.damage[hit.Player]++
+		}
 	}
-	target := resource{provider: hit.Result.Provider, target: hit.Result.Target}
-	if m.destroyed[target] {
-		hit.Repeated = true
-		return hit
-	}
-	m.destroyed[target] = true
-	m.damage[hit.Player]++
-	return hit
+	m.hits = append(m.hits, hit)
 }

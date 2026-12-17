@@ -76,7 +76,11 @@ func main() {
 	}()
 
 	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
-	pong, err := ui.New(os.Getenv("PWD"), match.New(sim.New(rand.Uint64()), nil), "")
+	local, err := match.New(sim.New(rand.Uint64()), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pong, err := ui.New(os.Getenv("PWD"), local)
 	if err != nil {
 		log.Fatal(err)
 	}
