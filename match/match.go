@@ -45,6 +45,26 @@ func (h Hit) String() string {
 	return text
 }
 
+// View is everything there is to show of a match, wherever it is played.
+type View struct {
+	Field  sim.View
+	Status chaos.Status // the mode is empty without chaos
+	Hits   []Hit        // oldest first
+	Notice string       // tells the players why nothing happens
+}
+
+// Damage is the number of resources a player has destroyed by missing balls. A
+// dry run counts as if it were real.
+func (v View) Damage(player sim.Side) int {
+	damage := 0
+	for _, hit := range v.Hits {
+		if hit.Player == player && hit.Result.Success && !hit.Repeated {
+			damage++
+		}
+	}
+	return damage
+}
+
 // Match is a game whose misses trigger chaos. The chaos runs in the
 // background, so a slow cloud never holds up the game.
 type Match struct {
@@ -52,7 +72,6 @@ type Match struct {
 
 	status    chaos.Status
 	hits      []Hit // all of them, oldest first
-	damage    map[sim.Side]int
 	destroyed map[resource]bool
 	misses    int
 
@@ -81,7 +100,6 @@ type resource struct {
 func New(game *sim.Game, engine Chaos) (*Match, error) {
 	m := &Match{
 		Game:      game,
-		damage:    map[sim.Side]int{},
 		destroyed: map[resource]bool{},
 	}
 	if engine == nil {
@@ -158,9 +176,10 @@ func (m *Match) Status() chaos.Status { return m.status }
 // Hits returns all hits of the match, oldest first.
 func (m *Match) Hits() []Hit { return m.hits }
 
-// Damage is the number of resources a player has destroyed by missing balls. A
-// dry run counts as if it were real.
-func (m *Match) Damage(player sim.Side) int { return m.damage[player] }
+// View returns the current state of the match.
+func (m *Match) View() View {
+	return View{Field: m.Game.View(), Status: m.status, Hits: m.hits}
+}
 
 // Close cancels the remaining chaos, waits for the worker and returns the hits
 // that Step hasn't returned yet. After that, misses have no consequences.
@@ -180,16 +199,12 @@ func (m *Match) Close() []Hit {
 	return m.hits[seen:]
 }
 
-// record adds a hit to the match. It counts as damage unless the resource was
-// gone already.
+// record adds a hit to the match and checks if the resource was gone already.
 func (m *Match) record(hit Hit) {
 	if hit.Result.Success {
 		target := resource{provider: hit.Result.Provider, target: hit.Result.Target}
 		hit.Repeated = m.destroyed[target]
-		if !hit.Repeated {
-			m.destroyed[target] = true
-			m.damage[hit.Player]++
-		}
+		m.destroyed[target] = true
 	}
 	m.hits = append(m.hits, hit)
 }

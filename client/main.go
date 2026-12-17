@@ -2,38 +2,39 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
-	"math/rand/v2"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/gorilla/websocket"
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/multiplayer"
 	"github.com/splieth/chaos-pong/protocol"
-	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
 )
 
-const serverURL = "ws://localhost:4321/register"
-
 func main() {
+	server := flag.String("server", "localhost:4321", "address of the server")
+	flag.Parse()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the client right away
-	if err := run(ctx); err != nil {
+	if err := run(ctx, *server); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, server string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	log.Println("connecting to", serverURL)
-	ws, _, err := websocket.DefaultDialer.DialContext(ctx, serverURL, nil)
+	address := url.URL{Scheme: "ws", Host: server, Path: "/register"}
+	log.Println("connecting to", server)
+	ws, _, err := websocket.DefaultDialer.DialContext(ctx, address.String(), nil)
 	if err != nil {
 		return fmt.Errorf("connecting: %w", err)
 	}
@@ -41,20 +42,14 @@ func run(ctx context.Context) error {
 	defer conn.Close("")
 	context.AfterFunc(ctx, func() { conn.Close("") })
 
-	side, err := register(conn)
+	client, err := multiplayer.Join(conn)
 	if err != nil {
 		return fmt.Errorf("joining: %w", err)
 	}
-	log.Println("I spuil auf der Seite", side)
-	go listen(conn)
-	go sendMoves(ctx, conn, readMove)
+	log.Println("I spuil auf der Seite", client.Side())
 
-	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
-	local, err := match.New(sim.New(rand.Uint64()), nil)
-	if err != nil {
-		return err
-	}
-	pong, err := ui.New(local)
+	ebiten.SetRunnableOnUnfocused(true) // the match goes on without us
+	pong, err := ui.New(client)
 	if err != nil {
 		return err
 	}

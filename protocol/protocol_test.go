@@ -19,19 +19,14 @@ var examples = map[string]struct {
 	"register": {Register{}, `{"v":1,"type":"register","data":{}}`},
 	"input":    {Input{Move: sim.Up}, `{"v":1,"type":"input","data":{"move":-1}}`},
 	"registered": {
-		Registered{Side: sim.Left},
-		`{"v":1,"type":"registered","data":{"side":"left"}}`,
+		Registered{Side: sim.Left, Mode: chaos.Simulation, Infrastructure: chaos.Shared},
+		`{"v":1,"type":"registered","data":{"side":"left","mode":"simulation","infrastructure":"shared"}}`,
 	},
 	"start": {
-		Start{
-			Mode:           chaos.Simulation,
-			Infrastructure: chaos.Shared,
-			Resources:      map[sim.Side]Resources{sim.Left: {Total: 10, Remaining: 10}},
-		},
-		`{"v":1,"type":"start","data":{"mode":"simulation","infrastructure":"shared",
-			"resources":{"left":{"total":10,"remaining":10}}}}`,
+		Start{Resources: map[sim.Side]Resources{sim.Left: {Total: 10, Remaining: 10}}},
+		`{"v":1,"type":"start","data":{"resources":{"left":{"total":10,"remaining":10}}}}`,
 	},
-	"start without chaos": {Start{}, `{"v":1,"type":"start","data":{}}`},
+	"start, health unknown": {Start{}, `{"v":1,"type":"start","data":{}}`},
 	"state": {
 		State{
 			Tick:  42,

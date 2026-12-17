@@ -1,0 +1,209 @@
+package multiplayer
+
+import (
+	"net/http"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/protocol"
+	"github.com/splieth/chaos-pong/protocol/protocoltest"
+	"github.com/splieth/chaos-pong/sim"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// connect returns a connection to a server that behaves like serve.
+func connect(t *testing.T, serve func(*protocol.Conn)) *protocol.Conn {
+	t.Helper()
+	dial := protocoltest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		conn := protocol.NewConn(ws)
+		defer conn.Close("")
+		serve(conn)
+	}))
+	conn := protocol.NewConn(dial())
+	t.Cleanup(func() { conn.Close("") })
+	return conn
+}
+
+func TestJoin(t *testing.T) {
+	tests := map[string]struct {
+		answer func(*protocol.Conn)
+		side   sim.Side
+		err    string
+	}{
+		"accepted": {
+			answer: func(conn *protocol.Conn) { conn.Send(protocol.Registered{Side: sim.Right, Mode: chaos.DryRun}) },
+			side:   sim.Right,
+		},
+		"turned away": {
+			answer: func(conn *protocol.Conn) { conn.Close("both sides are taken") },
+			err:    "both sides are taken",
+		},
+		"nonsense": {
+			answer: func(conn *protocol.Conn) { conn.Send(protocol.End{}) },
+			err:    "answered with protocol.End",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := connect(t, func(conn *protocol.Conn) {
+					message, err := conn.Read()
+					assert.NoError(t, err)
+					assert.Equal(t, protocol.Register{}, message)
+					tt.answer(conn)
+				})
+
+				client, err := Join(conn)
+
+				if tt.err != "" {
+					assert.ErrorContains(t, err, tt.err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.side, client.Side())
+				assert.Equal(t, chaos.DryRun, client.View().Status.Mode, "known before the match starts")
+			})
+		})
+	}
+}
+
+func TestClient_OnlySendsChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		received := make(chan protocol.Message, 100)
+		conn := connect(t, func(conn *protocol.Conn) {
+			defer close(received)
+			conn.Send(protocol.Registered{Side: sim.Right})
+			for {
+				message, err := conn.Read()
+				if err != nil {
+					return
+				}
+				received <- message
+			}
+		})
+		client, err := Join(conn)
+		require.NoError(t, err)
+
+		for _, in := range []sim.Input{{}, {Left: sim.Up}, {Left: sim.Up}, {}, {Right: sim.Down}, {Left: sim.Up, Right: sim.Down}} {
+			client.Step(in)
+		}
+		conn.Close("")
+
+		var got []protocol.Message
+		for message := range received {
+			got = append(got, message)
+		}
+		assert.Equal(t, []protocol.Message{
+			protocol.Register{},
+			protocol.Input{Move: sim.Up}, protocol.Input{Move: sim.Stay},
+			protocol.Input{Move: sim.Down}, protocol.Input{Move: sim.Up},
+		}, got)
+	})
+}
+
+// --- Two clients and a server ---
+
+// join returns a client the way the real program creates it.
+func join(t *testing.T, dial func() *websocket.Conn) *Client {
+	t.Helper()
+	conn := protocol.NewConn(dial())
+	t.Cleanup(func() { conn.Close("") })
+	client, err := Join(conn)
+	require.NoError(t, err)
+	return client
+}
+
+// play lets both clients run for a while and returns the hits each of them got.
+func play(left, right *Client, duration time.Duration, leftKeys, rightKeys sim.Input) (leftHits, rightHits []match.Hit) {
+	for range duration * sim.TicksPerSecond / time.Second {
+		leftHits = append(leftHits, left.Step(leftKeys)...)
+		rightHits = append(rightHits, right.Step(rightKeys)...)
+		time.Sleep(time.Second / sim.TicksPerSecond)
+		synctest.Wait()
+	}
+	return leftHits, rightHits
+}
+
+func TestTwoClients_PlayTheSameMatch(t *testing.T) {
+	for _, tickRate := range []int{60, 20} {
+		synctest.Test(t, func(t *testing.T) {
+			_, dial, _ := newServer(t, tickRate)
+			left := join(t, dial)
+			assert.Equal(t, "You play on the left, waiting for another player", left.View().Notice)
+			right := join(t, dial)
+			synctest.Wait()
+			assert.Empty(t, left.View().Notice)
+			assert.Equal(t, sim.New(0).View(), left.View().Field)
+
+			// The right player may use W and S as well.
+			play(left, right, time.Second/2, sim.Input{}, sim.Input{Left: sim.Down})
+
+			for _, view := range []match.View{left.View(), right.View()} {
+				assert.Zero(t, view.Field.Left.Y)
+				assert.Positive(t, view.Field.Right.Y)
+				assert.Equal(t, map[string]chaos.Resources{
+					"left": {Total: 10, Remaining: 10}, "right": {Total: 10, Remaining: 10},
+				}, view.Status.Players)
+			}
+
+			// Nobody moves, so somebody has to miss.
+			leftHits, rightHits := play(left, right, 20*time.Second, sim.Input{}, sim.Input{})
+
+			require.NotEmpty(t, leftHits)
+			assert.Equal(t, leftHits, rightHits)
+			view := left.View()
+			assert.Equal(t, leftHits, view.Hits)
+			assert.Equal(t, view, right.View())
+			for _, side := range []sim.Side{sim.Left, sim.Right} {
+				left := view.Status.Players[string(side)]
+				assert.Equal(t, view.Damage(side), left.Total-left.Remaining)
+			}
+		})
+	}
+}
+
+func TestTwoClients_OneLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		left, right := join(t, dial), join(t, dial)
+		play(left, right, 20*time.Second, sim.Input{}, sim.Input{})
+		require.NotEmpty(t, left.View().Hits)
+
+		right.conn.Close("")
+		synctest.Wait()
+		assert.Equal(t, "The other player left, waiting for a new one", left.View().Notice)
+		assert.NotEmpty(t, left.View().Hits, "there is time to look at the damage")
+
+		right = join(t, dial)
+		play(left, right, time.Second/2, sim.Input{}, sim.Input{})
+		view := left.View()
+		assert.Empty(t, view.Notice)
+		assert.Empty(t, view.Hits)
+		assert.Equal(t, sim.Score{}, view.Field.Score)
+	})
+}
+
+func TestTwoClients_ServerStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, stop := newServer(t, 60)
+		left, right := join(t, dial), join(t, dial)
+		play(left, right, time.Second, sim.Input{}, sim.Input{})
+
+		stop()
+		synctest.Wait()
+
+		for _, client := range []*Client{left, right} {
+			assert.Equal(t, "Connection lost: the server is shutting down", client.View().Notice)
+			assert.NotPanics(t, func() { client.Step(sim.Input{Left: sim.Up}) })
+		}
+	})
+}

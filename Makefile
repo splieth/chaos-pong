@@ -14,11 +14,11 @@ build: ## Build the single-player game
 
 build-client: ## Build the multiplayer client
 	@echo "Building client..."
-	@cd $(CLIENT_DIR) && go build -o $(CLIENT_DIR) -v
+	@go build -o $(CLIENT_DIR)/$(CLIENT_DIR) -v ./$(CLIENT_DIR)
 
 build-server: ## Build the multiplayer server
 	@echo "Building server..."
-	@cd $(SERVER_DIR) && go build -o $(SERVER_DIR) -v
+	@go build -o $(SERVER_DIR)/$(SERVER_DIR) -v ./$(SERVER_DIR)
 
 build-all: build build-client build-server ## Build all binaries
 
@@ -27,11 +27,11 @@ build-all: build build-client build-server ## Build all binaries
 run: build ## Build and run the single-player game, flags go in ARGS
 	@./$(BINARY_NAME) $(ARGS)
 
-client: build-client ## Build and run the multiplayer client
-	@cd $(CLIENT_DIR) && ./$(CLIENT_DIR)
+client: build-client ## Build and run the multiplayer client, flags go in ARGS
+	@./$(CLIENT_DIR)/$(CLIENT_DIR) $(ARGS)
 
-server: build-server ## Build and run the multiplayer server
-	@cd $(SERVER_DIR) && ./$(SERVER_DIR)
+server: build-server ## Build and run the multiplayer server, flags go in ARGS
+	@./$(SERVER_DIR)/$(SERVER_DIR) $(ARGS)
 
 # ── Quality ──────────────────────────────────────────────────
 

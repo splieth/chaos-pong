@@ -135,6 +135,9 @@ func (c *Conn) write() {
 		case <-ping.C:
 			err = c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout))
 		}
+		if errors.Is(err, websocket.ErrCloseSent) {
+			return // Read has already reported that the other side hung up
+		}
 		if err != nil {
 			log.Println("write:", err)
 			return

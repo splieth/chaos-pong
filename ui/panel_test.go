@@ -13,17 +13,17 @@ import (
 )
 
 func TestGauges(t *testing.T) {
-	separate := gauges(mockMatch(t, chaos.Separate))
+	separate := gauges(mockMatch(t, chaos.Separate).View())
 	require.Len(t, separate, 2)
 	assert.Equal(t, "LEFT", separate[0].name)
 	assert.Equal(t, "RIGHT", separate[1].name)
 	assert.Equal(t, []string{"100%, 10 of 10 remaining"}, separate[0].text)
 
-	shared := gauges(mockMatch(t, chaos.Shared))
+	shared := gauges(mockMatch(t, chaos.Shared).View())
 	require.Len(t, shared, 1, "one stage, one health bar")
 	assert.Equal(t, []string{"100%, 10 of 10 remaining", "Left hit 0, right hit 0"}, shared[0].text)
 
-	unknown := gauges(quietMatch(t))
+	unknown := gauges(quietMatch(t).View())
 	assert.Equal(t, []string{"Health unknown, 0 hit"}, unknown[0].text)
 }
 

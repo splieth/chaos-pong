@@ -10,9 +10,7 @@ import (
 	"syscall"
 
 	"github.com/splieth/chaos-pong/chaos"
-	_ "github.com/splieth/chaos-pong/chaos/aws"
-	_ "github.com/splieth/chaos-pong/chaos/gcp"
-	_ "github.com/splieth/chaos-pong/chaos/mock"
+	_ "github.com/splieth/chaos-pong/chaos/providers"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"

@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	leftFace  = paddleWidth
-	rightFace = FieldWidth - paddleWidth - BallSize // ball position when it touches
+	leftFace  = PaddleWidth
+	rightFace = FieldWidth - PaddleWidth - BallSize // ball position when it touches
 )
 
 // --- Walls ---

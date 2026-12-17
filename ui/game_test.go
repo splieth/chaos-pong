@@ -73,6 +73,23 @@ func TestDraw_WithPanel(t *testing.T) {
 	}
 }
 
+// remoteMatch is still waiting for somebody to play with.
+type remoteMatch struct{}
+
+func (remoteMatch) Step(sim.Input) []match.Hit { return nil }
+
+func (remoteMatch) View() match.View {
+	return match.View{Status: chaos.Status{Mode: chaos.DryRun}, Notice: "Waiting for another player"}
+}
+
+func TestDraw_BeforeTheMatch(t *testing.T) {
+	game, err := New(remoteMatch{})
+
+	require.NoError(t, err)
+	assert.NotNil(t, game.panel, "the mode is known already")
+	assert.NotPanics(t, func() { game.Draw(ebiten.NewImage(game.Layout(0, 0))) })
+}
+
 func TestUpdate_StopsWhenDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	game := &Game{match: quietMatch(t), done: ctx.Done()}
