@@ -80,7 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	pong, err := ui.New(os.Getenv("PWD"), local)
+	pong, err := ui.New(local)
 	if err != nil {
 		log.Fatal(err)
 	}

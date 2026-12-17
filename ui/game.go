@@ -3,8 +3,10 @@ package ui
 
 import (
 	"context"
+	"embed"
 	"fmt"
 	"image/color"
+	_ "image/png" // format of the images
 	"log"
 
 	"github.com/golang/freetype/truetype"
@@ -36,6 +38,9 @@ var (
 	yellow = color.RGBA{R: 255, G: 200, A: 255}
 )
 
+//go:embed resources/ball.png
+var images embed.FS
+
 // Game shows a match in a window. It implements ebiten.Game.
 type Game struct {
 	match *match.Match
@@ -48,9 +53,9 @@ type Game struct {
 	panel             *panel // nil without chaos
 }
 
-// New sets up the window for a match. Images are loaded from basePath.
-func New(basePath string, match *match.Match) (*Game, error) {
-	ball, _, err := ebitenutil.NewImageFromFile(basePath + "/resources/ball.png")
+// New sets up the window for a match.
+func New(match *match.Match) (*Game, error) {
+	ball, _, err := ebitenutil.NewImageFromFileSystem(images, "resources/ball.png")
 	if err != nil {
 		return nil, fmt.Errorf("loading ball image: %w", err)
 	}
