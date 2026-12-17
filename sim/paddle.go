@@ -2,11 +2,13 @@ package sim
 
 import "github.com/splieth/chaos-pong/sim/geom"
 
+// Size of a paddle.
 const (
-	paddleWidth  = 25
-	paddleHeight = 150
-	paddleSpeed  = 10
+	PaddleWidth  = 25
+	PaddleHeight = 150
 )
+
+const paddleSpeed = 10 // distance per tick
 
 // Paddle is what a player deflects the ball with. Pos is its top left corner.
 type Paddle struct {
@@ -15,7 +17,7 @@ type Paddle struct {
 }
 
 func newPaddle(x float64) Paddle {
-	return Paddle{Pos: geom.Vector{X: x}, Width: paddleWidth, Height: paddleHeight}
+	return Paddle{Pos: geom.Vector{X: x}, Width: PaddleWidth, Height: PaddleHeight}
 }
 
 // move shifts the paddle by one tick and keeps it on the field. Only the

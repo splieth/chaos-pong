@@ -1,0 +1,436 @@
+package multiplayer
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/splieth/chaos-pong/chaos"
+	_ "github.com/splieth/chaos-pong/chaos/mock"
+	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/protocol"
+	"github.com/splieth/chaos-pong/protocol/protocoltest"
+	"github.com/splieth/chaos-pong/sim"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// newServer returns a server with simulated chaos, a way to connect to it and
+// one to shut it down.
+func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websocket.Conn, stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cancel()
+		server.Wait()
+	})
+	return server, protocoltest.Server(t, server), cancel
+}
+
+// peer speaks the protocol and remembers everything it hears.
+type peer struct {
+	*protocol.Conn
+
+	mu       sync.Mutex
+	messages []protocol.Message // without states
+	states   []protocol.State
+	err      error // why the connection broke
+}
+
+func newPeer(t *testing.T, ws *websocket.Conn) *peer {
+	p := &peer{Conn: protocol.NewConn(ws)}
+	go func() {
+		for {
+			message, err := p.Read()
+			p.mu.Lock()
+			if err != nil {
+				p.err = err
+				p.mu.Unlock()
+				return
+			}
+			if state, ok := message.(protocol.State); ok {
+				p.states = append(p.states, state)
+			} else {
+				p.messages = append(p.messages, message)
+			}
+			p.mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() { p.Close("") })
+	return p
+}
+
+// register returns a peer that has asked for a place in the match.
+func register(t *testing.T, dial func() *websocket.Conn) *peer {
+	p := newPeer(t, dial())
+	p.Send(protocol.Register{})
+	synctest.Wait()
+	return p
+}
+
+// received returns what has arrived since the last call, except for states.
+func (p *peer) received() []protocol.Message {
+	synctest.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	messages := p.messages
+	p.messages = nil
+	return messages
+}
+
+// seen returns the states since the last call.
+func (p *peer) seen() []protocol.State {
+	synctest.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	states := p.states
+	p.states = nil
+	return states
+}
+
+func (p *peer) lastState(t *testing.T) protocol.State {
+	t.Helper()
+	states := p.seen()
+	require.NotEmpty(t, states)
+	return states[len(states)-1]
+}
+
+func (p *peer) broken() error {
+	synctest.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+func registered(side sim.Side) protocol.Message {
+	return protocol.Registered{Side: side, Mode: chaos.Simulation, Infrastructure: chaos.Separate}
+}
+
+// start is the Start message with the default infrastructure.
+func start() protocol.Message {
+	full := protocol.Resources{Total: 10, Remaining: 10}
+	return protocol.Start{Resources: map[sim.Side]protocol.Resources{sim.Left: full, sim.Right: full}}
+}
+
+// --- The match ---
+
+func TestServer_StartsWithTwoPlayers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+
+		first := register(t, dial)
+		time.Sleep(time.Minute)
+		assert.Equal(t, []protocol.Message{registered(sim.Left)}, first.received())
+		assert.Empty(t, first.seen(), "no game without a second player")
+
+		second := register(t, dial)
+		assert.Equal(t, []protocol.Message{registered(sim.Right), start()}, second.received())
+		assert.Equal(t, []protocol.Message{start()}, first.received())
+
+		time.Sleep(time.Second)
+		assert.NotEmpty(t, first.seen())
+		assert.NotEmpty(t, second.seen())
+	})
+}
+
+func TestServer_EverybodyMovesTheirOwnPaddle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		left, right := register(t, dial), register(t, dial)
+
+		right.Send(protocol.Input{Move: sim.Down})
+		left.Send(protocol.State{}) // makes no sense, but does no harm
+		time.Sleep(100 * time.Millisecond)
+		right.Send(protocol.Input{Move: sim.Stay})
+		time.Sleep(100 * time.Millisecond)
+
+		moved := left.lastState(t)
+		assert.Zero(t, moved.Left.Y)
+		assert.Positive(t, moved.Right.Y)
+		assert.Equal(t, moved, right.lastState(t), "both see the same")
+
+		time.Sleep(time.Second)
+		assert.Equal(t, moved.Right, left.lastState(t).Right, "it has let go of the key")
+	})
+}
+
+func TestServer_SendsTheChaosToBoth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		left, right := register(t, dial), register(t, dial)
+		left.received()
+		right.received()
+
+		time.Sleep(20 * time.Second) // nobody moves, so somebody has to miss
+
+		hits := left.received()
+		require.NotEmpty(t, hits)
+		assert.Equal(t, hits, right.received())
+		score := left.lastState(t).Score
+		assert.InDelta(t, score.Left+score.Right, len(hits), 1, "one hit per miss, the last may be on its way")
+		first := hits[0].(protocol.Hit)
+		assert.True(t, first.Success)
+		assert.NotEmpty(t, first.Target)
+		assert.Equal(t, protocol.Resources{Total: 10, Remaining: 9}, first.Resources[first.Player])
+	})
+}
+
+func TestServer_TickRate(t *testing.T) {
+	for _, tickRate := range []int{60, 20} {
+		synctest.Test(t, func(t *testing.T) {
+			_, dial, _ := newServer(t, tickRate)
+			left, right := register(t, dial), register(t, dial)
+			left.seen()
+
+			right.Send(protocol.Input{Move: sim.Down})
+			time.Sleep(time.Second / 2)
+
+			states := left.seen()
+			assert.InDelta(t, tickRate/2, len(states), 1)
+			last := states[len(states)-1]
+			assert.InDelta(t, sim.TicksPerSecond/2, last.Tick, 3)
+			assert.InDelta(t, 300, last.Right.Y, 30, "the game speed stays the same")
+		})
+	}
+}
+
+func TestNewServer_Invalid(t *testing.T) {
+	for _, tickRate := range []int{-1, 0, 7, 120} {
+		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate)
+		assert.ErrorContains(t, err, "has to divide 60")
+	}
+
+	cfg := chaos.DefaultConfig()
+	cfg.Mode = chaos.Live
+	_, err := NewServer(t.Context(), cfg, 60)
+	assert.ErrorContains(t, err, "start with -live to allow it")
+}
+
+// --- Coming and going ---
+
+func TestServer_TurnsAwayTheThirdPlayer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		first, second := register(t, dial), register(t, dial)
+		first.received()
+		second.received()
+
+		third := register(t, dial)
+
+		assert.Empty(t, third.received())
+		assert.ErrorContains(t, third.broken(), "both sides are taken")
+		assert.Empty(t, first.received())
+		assert.Empty(t, second.received())
+	})
+}
+
+func TestServer_ReplacesAPlayerWhoLeaves(t *testing.T) {
+	for name, leaver := range map[string]int{"left": 0, "right": 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, dial, _ := newServer(t, 60)
+				players := []*peer{register(t, dial), register(t, dial)}
+				leaves, stays := players[leaver], players[1-leaver]
+				time.Sleep(time.Second)
+				stays.received()
+
+				leaves.Close("")
+				assert.Equal(t, []protocol.Message{protocol.End{}}, stays.received())
+				stays.seen()
+				time.Sleep(time.Second)
+				assert.Empty(t, stays.seen(), "the game has stopped")
+
+				replacement := register(t, dial)
+				assert.Equal(t, []protocol.Message{registered(sim.Side(name)), start()}, replacement.received())
+				assert.Equal(t, []protocol.Message{start()}, stays.received())
+				time.Sleep(time.Second / 2)
+				assert.LessOrEqual(t, stays.lastState(t).Tick, uint64(30), "it is a new game")
+			})
+		})
+	}
+}
+
+func TestServer_NoticesAPlayerWhoVanishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		stays := register(t, dial)
+		vanishes := dial()
+		go func() {
+			_ = vanishes.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`))
+		}()
+		_, _, err := vanishes.ReadMessage()
+		require.NoError(t, err)
+
+		time.Sleep(time.Minute)
+
+		messages := stays.received()
+		require.NotEmpty(t, messages)
+		assert.Equal(t, protocol.End{}, messages[len(messages)-1])
+	})
+}
+
+func TestServer_EverybodyAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, dial, _ := newServer(t, 60)
+		peers := make([]*peer, 10)
+		for i := range peers {
+			peers[i] = newPeer(t, dial())
+		}
+
+		var sending sync.WaitGroup
+		for _, p := range peers {
+			sending.Go(func() { p.Send(protocol.Register{}) })
+		}
+		sending.Wait()
+
+		sides := map[sim.Side]int{}
+		for _, p := range peers {
+			for _, message := range p.received() {
+				if registered, ok := message.(protocol.Registered); ok {
+					sides[registered.Side]++
+				}
+			}
+		}
+		assert.Equal(t, map[sim.Side]int{sim.Left: 1, sim.Right: 1}, sides)
+	})
+}
+
+func TestServer_Refuses(t *testing.T) {
+	tests := map[string]struct {
+		raw, want string
+		after     time.Duration
+	}{
+		"another version":     {`{"v":99,"type":"register"}`, "got 99, want 1", 0},
+		"input first":         {`{"v":1,"type":"input","data":{"move":1}}`, "register first", 0},
+		"nothing readable":    {"hello", "register first", registerTimeout},
+		"a very long message": {strings.Repeat("a", maxMessageSize+1), "too big", 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, dial, _ := newServer(t, 60)
+				ws := dial()
+				start := time.Now()
+
+				go func() { _ = ws.WriteMessage(websocket.TextMessage, []byte(tt.raw)) }()
+				_, _, err := ws.ReadMessage()
+
+				assert.ErrorContains(t, err, tt.want)
+				assert.Equal(t, tt.after, time.Since(start))
+				assert.Empty(t, server.players)
+			})
+		})
+	}
+}
+
+// --- When things go wrong ---
+
+func TestServer_MatchCannotStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		working := server.newMatch
+		server.newMatch = func() (*match.Match, error) { return nil, errors.New("no permission") }
+
+		for _, p := range []*peer{register(t, dial), register(t, dial)} {
+			assert.ErrorContains(t, p.broken(), "the match couldn't start")
+		}
+
+		server.newMatch = working
+		register(t, dial)
+		assert.Contains(t, register(t, dial).received(), start(), "the next ones can play")
+	})
+}
+
+// stubbornChaos needs a while, even after it was cancelled.
+type stubbornChaos struct{}
+
+const stubbornness = 3 * time.Second
+
+func (stubbornChaos) Trigger(ctx context.Context, _ chaos.Event) chaos.Result {
+	<-ctx.Done()
+	time.Sleep(stubbornness)
+	return chaos.Failed("i-1", ctx.Err().Error())
+}
+
+func (stubbornChaos) Status(context.Context) (chaos.Status, error) {
+	return chaos.Status{Mode: chaos.Live}, nil
+}
+
+func TestServer_NextMatchWaitsForTheChaos(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		server.newMatch = func() (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}) }
+		stays, leaves := register(t, dial), register(t, dial)
+		time.Sleep(10 * time.Second) // long enough for a miss
+		stays.received()
+
+		leaves.Close("")
+		replacement := register(t, dial)
+		assert.Equal(t, []protocol.Message{registered(sim.Right)}, replacement.received())
+
+		time.Sleep(stubbornness * 10)
+		messages := stays.received()
+		assert.IsType(t, protocol.Hit{}, messages[0], "no hit gets lost")
+		assert.Equal(t, []protocol.Message{protocol.End{}, protocol.Start{}}, withoutHits(messages))
+		assert.Equal(t, protocol.Start{}, replacement.received()[0], "the old match is none of its business")
+	})
+}
+
+func withoutHits(messages []protocol.Message) []protocol.Message {
+	return slices.DeleteFunc(slices.Clone(messages), func(message protocol.Message) bool {
+		_, isHit := message.(protocol.Hit)
+		return isHit
+	})
+}
+
+func TestServer_ShutsDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, stop := newServer(t, 60)
+		server.newMatch = func() (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}) }
+		left, right, silent := register(t, dial), register(t, dial), newPeer(t, dial())
+		time.Sleep(9 * time.Second) // long enough for a miss
+		start := time.Now()
+
+		stop()
+		server.Wait()
+
+		assert.GreaterOrEqual(t, time.Since(start), stubbornness, "it waits for the chaos")
+		for _, p := range []*peer{left, right, silent} {
+			assert.ErrorContains(t, p.broken(), "the server is shutting down")
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+		assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+	})
+}
+
+func TestServer_NoNewMatchWhileShuttingDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, stop := newServer(t, 60)
+		matches := 0
+		server.newMatch = func() (*match.Match, error) {
+			matches++
+			return match.New(sim.New(1), nil)
+		}
+		register(t, dial)
+		// This one doesn't read, so it takes a while to get rid of it.
+		slow := dial()
+		go func() { _ = slow.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`)) }()
+		synctest.Wait()
+
+		stop()
+		server.Wait()
+
+		assert.Equal(t, 1, matches)
+	})
+}

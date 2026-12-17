@@ -41,9 +41,16 @@ var (
 //go:embed resources/ball.png
 var images embed.FS
 
+// Match is what the window shows. It can be played here or on a server.
+type Match interface {
+	// Step is called once per tick and returns the latest hits.
+	Step(in sim.Input) []match.Hit
+	View() match.View
+}
+
 // Game shows a match in a window. It implements ebiten.Game.
 type Game struct {
-	match *match.Match
+	match Match
 	done  <-chan struct{}
 	flash map[sim.Side]int // ticks left
 
@@ -53,8 +60,9 @@ type Game struct {
 	panel             *panel // nil without chaos
 }
 
-// New sets up the window for a match.
-func New(match *match.Match) (*Game, error) {
+// New sets up the window for a match. It only has a panel if the match already
+// knows its chaos mode.
+func New(match Match) (*Game, error) {
 	ball, _, err := ebitenutil.NewImageFromFileSystem(images, "resources/ball.png")
 	if err != nil {
 		return nil, fmt.Errorf("loading ball image: %w", err)
@@ -73,11 +81,11 @@ func New(match *match.Match) (*Game, error) {
 		field:      NewCanvas(geom.Vector{X: padding, Y: padding}, sim.FieldWidth, sim.FieldHeight),
 		scoreboard: scoreboard,
 		ball:       ball,
-		left:       paddleImage(match.Game.Left, sideColor(sim.Left)),
-		right:      paddleImage(match.Game.Right, sideColor(sim.Right)),
+		left:       paddleImage(sideColor(sim.Left)),
+		right:      paddleImage(sideColor(sim.Right)),
 		font:       newFace(tt, 24),
 	}
-	if match.Status().Mode != "" {
+	if match.View().Status.Mode != "" {
 		game.panel = newPanel(geom.Vector{X: screenWidth, Y: padding}, game.font, newFace(tt, 16))
 	}
 	return game, nil
@@ -98,6 +106,7 @@ func (g *Game) Run(ctx context.Context) error {
 	ebiten.SetWindowSize(width, height)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetWindowTitle("Chaos Pong!")
+	ebiten.SetTPS(sim.TicksPerSecond)
 	return ebiten.RunGame(g)
 }
 
@@ -138,27 +147,29 @@ func (g *Game) startFlash(hit match.Hit) {
 		return
 	}
 	g.flash[hit.Player] = flashTicks
-	if g.match.Status().Infrastructure == chaos.Shared {
+	if g.match.View().Status.Infrastructure == chaos.Shared {
 		g.flash[sim.Left], g.flash[sim.Right] = flashTicks, flashTicks
 	}
 }
 
 // Draw renders the match onto the screen.
 func (g *Game) Draw(screen *ebiten.Image) {
+	view := g.match.View()
 	g.field.Fill()
 	g.drawFlash(sim.Left, 0)
 	g.drawFlash(sim.Right, sim.FieldWidth/2)
-	drawAt(g.field, g.ball, g.match.Game.Ball.Pos)
-	drawAt(g.field, g.left, g.match.Game.Left.Pos)
-	drawAt(g.field, g.right, g.match.Game.Right.Pos)
+	drawAt(g.field, g.ball, view.Field.Ball)
+	drawAt(g.field, g.left, view.Field.Left)
+	drawAt(g.field, g.right, view.Field.Right)
+	g.drawNotice(view.Notice)
 	g.field.Draw(screen)
 
 	g.scoreboard.Fill()
-	g.drawScore()
+	g.drawScore(view.Field.Score)
 	g.scoreboard.Draw(screen)
 
 	if g.panel != nil {
-		g.panel.draw(screen, g.match)
+		g.panel.draw(screen, view)
 	}
 }
 
@@ -180,14 +191,23 @@ func (g *Game) drawFlash(side sim.Side, x float32) {
 	vector.FillRect(g.field.Image, x, 0, sim.FieldWidth/2, sim.FieldHeight, clr, false)
 }
 
-func (g *Game) drawScore() {
-	score := fmt.Sprintf("%d:%d", g.match.Game.Score.Left, g.match.Game.Score.Right)
-	x := int(g.scoreboard.Width)/2 - 2*len(score)
-	text.Draw(g.scoreboard.Image, score, g.font, x, 25, color.White)
+func (g *Game) drawScore(score sim.Score) {
+	s := fmt.Sprintf("%d:%d", score.Left, score.Right)
+	x := int(g.scoreboard.Width)/2 - 2*len(s)
+	text.Draw(g.scoreboard.Image, s, g.font, x, 25, color.White)
 }
 
-func paddleImage(paddle sim.Paddle, clr color.Color) *ebiten.Image {
-	image := ebiten.NewImage(int(paddle.Width), int(paddle.Height))
+// drawNotice writes across the upper part of the field, above the waiting ball.
+func (g *Game) drawNotice(notice string) {
+	if notice == "" {
+		return
+	}
+	x := (sim.FieldWidth - font.MeasureString(g.font, notice).Ceil()) / 2
+	text.Draw(g.field.Image, notice, g.font, x, sim.FieldHeight/3, color.Black)
+}
+
+func paddleImage(clr color.Color) *ebiten.Image {
+	image := ebiten.NewImage(sim.PaddleWidth, sim.PaddleHeight)
 	image.Fill(clr)
 	return image
 }

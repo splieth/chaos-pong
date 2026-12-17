@@ -8,7 +8,7 @@ import (
 )
 
 func TestPaddleMove(t *testing.T) {
-	const lowest = FieldHeight - paddleHeight
+	const lowest = FieldHeight - PaddleHeight
 	tests := map[string]struct {
 		from float64
 		move Move

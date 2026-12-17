@@ -14,8 +14,11 @@ const (
 	FieldHeight = 570
 )
 
-// serveDelay is the pause after a point in ticks, one second at 60 TPS.
-const serveDelay = 60
+// TicksPerSecond is how often Step has to be called. All speeds depend on it.
+const TicksPerSecond = 60
+
+// serveDelay is the pause after a point in ticks.
+const serveDelay = TicksPerSecond
 
 // Side is one end of the field and the player defending it.
 type Side string
@@ -65,9 +68,20 @@ func New(seed uint64) *Game {
 	return &Game{
 		Ball:  newBall(),
 		Left:  newPaddle(0),
-		Right: newPaddle(FieldWidth - paddleWidth),
+		Right: newPaddle(FieldWidth - PaddleWidth),
 		rng:   rand.New(rand.NewPCG(seed, 0)),
 	}
+}
+
+// View is what there is to see. All positions are top left corners.
+type View struct {
+	Ball, Left, Right geom.Vector
+	Score             Score
+}
+
+// View returns the current positions and the score.
+func (g *Game) View() View {
+	return View{Ball: g.Ball.Pos, Left: g.Left.Pos, Right: g.Right.Pos, Score: g.Score}
 }
 
 // Step advances the match by one tick. The paddles keep moving while the

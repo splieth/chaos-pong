@@ -25,17 +25,18 @@ type Input struct {
 
 // Registered answers Register. Without a free side, the server hangs up.
 type Registered struct {
-	Side sim.Side `json:"side"`
+	Side           sim.Side             `json:"side"`
+	Mode           chaos.Mode           `json:"mode"`
+	Infrastructure chaos.Infrastructure `json:"infrastructure"`
 }
 
-// Start begins the match and describes the infrastructure at stake.
+// Start begins the match.
 type Start struct {
-	Mode           chaos.Mode             `json:"mode,omitempty"` // empty without chaos
-	Infrastructure chaos.Infrastructure   `json:"infrastructure,omitempty"`
-	Resources      map[sim.Side]Resources `json:"resources,omitempty"`
+	Resources map[sim.Side]Resources `json:"resources,omitempty"` // what is at stake
 }
 
-// State is everything that moves, plus the score.
+// State is everything that moves, plus the score. Tick counts the steps of the
+// simulation since the start.
 type State struct {
 	Tick  uint64 `json:"tick"`
 	Ball  Point  `json:"ball"`

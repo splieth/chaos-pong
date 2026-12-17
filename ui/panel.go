@@ -46,16 +46,16 @@ func newPanel(pos geom.Vector, title, body font.Face) *panel {
 	return &panel{canvas: canvas, title: title, body: body}
 }
 
-func (p *panel) draw(screen *ebiten.Image, m *match.Match) {
+func (p *panel) draw(screen *ebiten.Image, view match.View) {
 	p.canvas.Fill()
 	p.y = panelMargin
 
-	mode := m.Status().Mode
+	mode := view.Status.Mode
 	p.y += lineHeight / 2
 	p.line(p.title, modeColor(mode), strings.ToUpper(string(mode)))
 	p.y += lineHeight / 2
 
-	for _, g := range gauges(m) {
+	for _, g := range gauges(view) {
 		p.line(p.body, g.color, g.name)
 		if health, known := g.resources.Health(); known {
 			p.bar(health)
@@ -66,7 +66,7 @@ func (p *panel) draw(screen *ebiten.Image, m *match.Match) {
 		p.y += lineHeight / 2
 	}
 
-	hits := m.Hits()
+	hits := view.Hits
 	for _, hit := range slices.Backward(hits[max(0, len(hits)-visibleHits):]) {
 		what, detail := describe(hit)
 		clr := color.Color(color.White)
@@ -108,8 +108,8 @@ type gauge struct {
 	text      []string
 }
 
-func gauges(m *match.Match) []gauge {
-	status := m.Status()
+func gauges(view match.View) []gauge {
+	status := view.Status
 	if status.Infrastructure == chaos.Shared {
 		resources := status.Players[string(sim.Left)]
 		return []gauge{{
@@ -118,7 +118,7 @@ func gauges(m *match.Match) []gauge {
 			resources: resources,
 			text: []string{
 				healthText(resources),
-				fmt.Sprintf("Left hit %d, right hit %d", m.Damage(sim.Left), m.Damage(sim.Right)),
+				fmt.Sprintf("Left hit %d, right hit %d", view.Damage(sim.Left), view.Damage(sim.Right)),
 			},
 		}}
 	}
@@ -128,7 +128,7 @@ func gauges(m *match.Match) []gauge {
 		resources := status.Players[string(side)]
 		health := healthText(resources)
 		if _, known := resources.Health(); !known {
-			health += fmt.Sprintf(", %d hit", m.Damage(side))
+			health += fmt.Sprintf(", %d hit", view.Damage(side))
 		}
 		all = append(all, gauge{
 			name:      sideName(side),

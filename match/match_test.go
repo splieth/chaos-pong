@@ -103,8 +103,8 @@ func TestStep_OneEventPerMiss(t *testing.T) {
 			ids[engine.events[i].ID] = true
 		}
 		assert.Len(t, ids, 3, "every event needs its own ID")
-		assert.Equal(t, 2, m.Damage(sim.Left))
-		assert.Equal(t, 1, m.Damage(sim.Right))
+		assert.Equal(t, 2, m.View().Damage(sim.Left))
+		assert.Equal(t, 1, m.View().Damage(sim.Right))
 	})
 }
 
@@ -120,7 +120,7 @@ func TestStep_ReturnsFailures(t *testing.T) {
 		require.Len(t, hits, 1)
 		assert.False(t, hits[0].Result.Success)
 		assert.Equal(t, "access denied", hits[0].Result.Message)
-		assert.Zero(t, m.Damage(sim.Left))
+		assert.Zero(t, m.View().Damage(sim.Left))
 	})
 }
 
@@ -159,8 +159,8 @@ func TestDamage_CountsEachResourceOnce(t *testing.T) {
 		require.Len(t, second, 1)
 		assert.False(t, first[0].Repeated)
 		assert.True(t, second[0].Repeated)
-		assert.Equal(t, 1, m.Damage(sim.Left))
-		assert.Zero(t, m.Damage(sim.Right))
+		assert.Equal(t, 1, m.View().Damage(sim.Left))
+		assert.Zero(t, m.View().Damage(sim.Right))
 	})
 }
 
@@ -212,7 +212,7 @@ func TestHits_StartEmptyForEveryMatch(t *testing.T) {
 		second := newMatch(t, &fakeChaos{trigger: destroy})
 		defer second.Close()
 		assert.Empty(t, second.Hits())
-		assert.Zero(t, second.Damage(sim.Left))
+		assert.Zero(t, second.View().Damage(sim.Left))
 	})
 }
 
@@ -262,7 +262,7 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 			missAndWait(m, sim.Right)
 		}
 
-		assert.Equal(t, total, m.Damage(sim.Left)+m.Damage(sim.Right))
+		assert.Equal(t, total, m.View().Damage(sim.Left)+m.View().Damage(sim.Right))
 	})
 
 	after, err := engine.Status(context.Background())

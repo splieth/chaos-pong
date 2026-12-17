@@ -14,7 +14,7 @@ By default that infrastructure is made up, so you can play without a cloud accou
 
 ## What Works
 
-- Two players on one keyboard
+- Two players on one keyboard, or over the network
 - Every missed ball triggers a random chaos action in the background
 - A made-up infrastructure to destroy, separate for each player or shared
 - A panel with the health of the infrastructure and the latest hits
@@ -22,7 +22,6 @@ By default that infrastructure is made up, so you can play without a cloud accou
 
 ## What Is Planned
 
-- Multiplayer over the network ([#10](https://github.com/splieth/chaos-pong/issues/10))
 - GCP, and an AWS provider you can rely on ([#44](https://github.com/splieth/chaos-pong/issues/44))
 - Losing the match when your infrastructure is gone ([#47](https://github.com/splieth/chaos-pong/issues/47))
 - Power-ups, sounds and more, see the [milestones](https://github.com/splieth/chaos-pong/milestones)
@@ -52,7 +51,23 @@ make test
 
 ## Multiplayer
 
-You can't play over the network yet. There is a server in `server/` and a client in `client/`, but so far the server only assigns the sides and logs the key presses. Each client plays its own local match ([#42](https://github.com/splieth/chaos-pong/issues/42)).
+One computer runs the server, both players start a client:
+
+```bash
+make server
+make client ARGS="-server 192.168.1.23:4321"
+```
+
+Without `-server`, the client looks for a server on the same computer. The first player gets the left side, the second one the right side. Both can use W / S or the arrow keys. If somebody leaves, the other one keeps their side and waits for the next player. Then a new match starts.
+
+The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config` and `-live` like the local game. The clients don't need a config or any credentials.
+
+| Server flag | Default | |
+|---|---|---|
+| `-addr` | `:4321` | Address to listen on |
+| `-tick-rate` | `60` | Updates per second, has to divide 60. Lower values save bandwidth and add some delay, the game speed stays the same. |
+
+There is no password and no encryption. Anybody who can reach the server can join and miss balls on purpose, so keep it in your own network, above all in live mode.
 
 ## Chaos Configuration
 
@@ -147,7 +162,7 @@ Every event needs its own ID. If you send the same one twice, you get the first 
 
 ### Adding a Provider
 
-Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `main.go`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that returns a `chaos.Stage` with the actions:
+Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `chaos/providers`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that returns a `chaos.Stage` with the actions:
 
 ```go
 type Action interface {
