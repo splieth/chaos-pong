@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/gorilla/websocket"
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
 	"log"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"os/signal"
@@ -72,11 +76,11 @@ func main() {
 	}()
 
 	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
-	pong, err := ui.New(os.Getenv("PWD"), "")
+	pong, err := ui.New(os.Getenv("PWD"), match.New(sim.New(rand.Uint64()), nil), "")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := pong.Run(); err != nil {
+	if err := pong.Run(context.Background()); err != nil {
 		log.Fatal(err)
 	}
 }

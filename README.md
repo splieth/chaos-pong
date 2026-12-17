@@ -82,7 +82,18 @@ make run ARGS="-config my-chaos.yaml"
 
 The active mode is shown at the bottom left of the game.
 
-GCP is only a placeholder, and scoring doesn't trigger chaos yet ([#5](https://github.com/splieth/chaos-pong/issues/5)).
+GCP is only a placeholder.
+
+### What Happens on a Miss
+
+Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. The results show up in the terminal:
+
+```
+left missed: Terminated instance i-083539d437c144fed
+right missed: Dropped database db-034f9380d341da00f
+```
+
+If the cloud is so slow that 16 misses are already waiting, further ones are dropped and logged as failed. Quitting the game with Escape, Ctrl-C or the window's close button cancels whatever is still running. In live mode, a cancelled action may still have gone through.
 
 ### Mock Provider
 

@@ -4,12 +4,16 @@ import (
 	"context"
 	"flag"
 	"log"
+	"math/rand/v2"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/aws"
 	_ "github.com/splieth/chaos-pong/chaos/gcp"
 	_ "github.com/splieth/chaos-pong/chaos/mock"
+	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
 )
@@ -33,12 +37,19 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// TODO(#5): trigger the engine when somebody misses.
-	game, err := ui.New(os.Getenv("PWD"), status.Mode)
+	pong := match.New(sim.New(rand.Uint64()), engine)
+	game, err := ui.New(os.Getenv("PWD"), pong, status.Mode)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := game.Run(); err != nil {
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the game right away
+	err = game.Run(ctx)
+	for _, hit := range pong.Close() {
+		log.Println(hit)
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }
