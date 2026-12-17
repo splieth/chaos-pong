@@ -2,29 +2,77 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"github.com/gorilla/websocket"
-	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/splieth/chaos-pong/match"
-	"github.com/splieth/chaos-pong/sim"
-	"github.com/splieth/chaos-pong/ui"
 	"log"
 	"math/rand/v2"
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
+
+	"github.com/gorilla/websocket"
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/protocol"
+	"github.com/splieth/chaos-pong/sim"
+	"github.com/splieth/chaos-pong/ui"
 )
 
-var id string
-
-func move(c *websocket.Conn) {
-	if ebiten.IsKeyPressed(ebiten.KeyW) {
-		_ = c.WriteMessage(websocket.TextMessage, []byte("m "+id+" "+strconv.Itoa(1)))
+func send(c *websocket.Conn, message protocol.Message) error {
+	raw, err := protocol.Encode(message)
+	if err != nil {
+		return err
 	}
-	if ebiten.IsKeyPressed(ebiten.KeyS) {
-		_ = c.WriteMessage(websocket.TextMessage, []byte("m "+id+" "+strconv.Itoa(2)))
+	return c.WriteMessage(websocket.TextMessage, raw)
+}
+
+func readMove() sim.Move {
+	switch {
+	case ebiten.IsKeyPressed(ebiten.KeyW):
+		return sim.Up
+	case ebiten.IsKeyPressed(ebiten.KeyS):
+		return sim.Down
+	default:
+		return sim.Stay
+	}
+}
+
+// sendMoves tells the server whenever the player changes their move.
+func sendMoves(c *websocket.Conn) {
+	last := sim.Stay
+	for {
+		move := readMove()
+		if move == last {
+			continue
+		}
+		if err := send(c, protocol.Input{Move: move}); err != nil {
+			log.Println("write:", err)
+			return
+		}
+		last = move
+	}
+}
+
+// readMessages logs what the server says and skips what it can't read. It
+// returns when the connection breaks.
+func readMessages(c *websocket.Conn) {
+	for {
+		_, raw, err := c.ReadMessage()
+		if err != nil {
+			log.Println("read:", err)
+			return
+		}
+		message, err := protocol.Decode(raw)
+		if err != nil {
+			log.Println("skipped:", err)
+			continue
+		}
+		switch message := message.(type) {
+		case protocol.Registered:
+			log.Printf("I spuil auf der Seite %q", message.Side)
+		case protocol.Start:
+			log.Println("The match starts")
+		default:
+			log.Printf("Unexpected %T", message)
+		}
 	}
 }
 
@@ -44,36 +92,11 @@ func main() {
 	}
 	defer c.Close()
 
-	go func() {
-		for {
-			_, message, err := c.ReadMessage()
-			if err == nil && len(message) > 0 {
-				fmt.Println(message)
-				parts := strings.Split(string(message), " ")
-				id = parts[1]
-				switch parts[0] {
-				case "r":
-					log.Println("Ich bims, dem " + id)
-				case "s":
-					side := parts[1]
-					log.Println("I spuil auf der Seite " + side)
-				}
-				if err != nil {
-					log.Println("read:", err)
-					return
-				}
-			}
-		}
-	}()
-
-	register := "r"
-	_ = c.WriteMessage(websocket.TextMessage, []byte(register))
-
-	go func() {
-		for {
-			move(c)
-		}
-	}()
+	go readMessages(c)
+	if err := send(c, protocol.Register{}); err != nil {
+		log.Fatal("register:", err)
+	}
+	go sendMoves(c)
 
 	ebiten.SetRunnableOnUnfocused(true) // only for local debugging in order to run 2 clients
 	local, err := match.New(sim.New(rand.Uint64()), nil)

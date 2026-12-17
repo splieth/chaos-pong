@@ -1,0 +1,88 @@
+package protocol
+
+import (
+	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/sim"
+)
+
+// Message is one of the types in this file.
+type Message interface {
+	name() string // the type on the wire
+}
+
+// --- From the client ---
+
+// Register asks for a place in the match. It has to be the first message.
+type Register struct{}
+
+// Input is the new move of a player. It counts until the next Input, so clients
+// only send changes.
+type Input struct {
+	Move sim.Move `json:"move"`
+}
+
+// --- From the server ---
+
+// Registered answers Register.
+type Registered struct {
+	Side sim.Side `json:"side"` // empty if both sides are taken
+}
+
+// Start begins the match and describes the infrastructure at stake.
+type Start struct {
+	Mode           chaos.Mode             `json:"mode,omitempty"` // empty without chaos
+	Infrastructure chaos.Infrastructure   `json:"infrastructure,omitempty"`
+	Resources      map[sim.Side]Resources `json:"resources,omitempty"`
+}
+
+// State is everything that moves, plus the score.
+type State struct {
+	Tick  uint64 `json:"tick"`
+	Ball  Point  `json:"ball"`
+	Left  Point  `json:"left"`
+	Right Point  `json:"right"`
+	Score Score  `json:"score"`
+}
+
+// Hit is the chaos after a missed ball.
+type Hit struct {
+	Player    sim.Side               `json:"player"`
+	Success   bool                   `json:"success"`
+	Target    string                 `json:"target,omitempty"`
+	Message   string                 `json:"message"`
+	Repeated  bool                   `json:"repeated,omitempty"`  // the target was gone already
+	Resources map[sim.Side]Resources `json:"resources,omitempty"` // after the hit
+}
+
+// End finishes the match.
+type End struct {
+	Winner sim.Side `json:"winner,omitempty"` // empty if the match was called off
+}
+
+// --- Parts of messages ---
+
+// Point is the top left corner of something on the field.
+type Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// Score counts the points of each player.
+type Score struct {
+	Left  int `json:"left"`
+	Right int `json:"right"`
+}
+
+// Resources is what a player has left to lose. Total is 0 if nobody knows.
+type Resources struct {
+	Total     int `json:"total"`
+	Remaining int `json:"remaining"`
+}
+
+func (Register) name() string   { return "register" }
+func (Input) name() string      { return "input" }
+func (Registered) name() string { return "registered" }
+func (Start) name() string      { return "start" }
+func (State) name() string      { return "state" }
+func (Hit) name() string        { return "hit" }
+func (End) name() string        { return "end" }
