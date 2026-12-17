@@ -23,9 +23,9 @@ type Input struct {
 
 // --- From the server ---
 
-// Registered answers Register.
+// Registered answers Register. Without a free side, the server hangs up.
 type Registered struct {
-	Side sim.Side `json:"side"` // empty if both sides are taken
+	Side sim.Side `json:"side"`
 }
 
 // Start begins the match and describes the infrastructure at stake.
@@ -54,7 +54,7 @@ type Hit struct {
 	Resources map[sim.Side]Resources `json:"resources,omitempty"` // after the hit
 }
 
-// End finishes the match.
+// End finishes the match. The next Start begins a new one.
 type End struct {
 	Winner sim.Side `json:"winner,omitempty"` // empty if the match was called off
 }
