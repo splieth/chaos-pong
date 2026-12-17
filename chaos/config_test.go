@@ -105,7 +105,7 @@ func TestExampleConfig_IsSafe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Simulation, cfg.Mode)
 	for name, provider := range cfg.Providers {
-		assert.False(t, provider.Enabled, name)
+		assert.Equal(t, name == "mock", provider.Enabled, name)
 	}
 }
 
@@ -160,6 +160,29 @@ func TestValidate(t *testing.T) {
 			} else {
 				assert.ErrorContains(t, err, tt.want)
 			}
+		})
+	}
+}
+
+func TestActiveProviders(t *testing.T) {
+	withProviders(t, map[string]Provider{"cloud": {}, "mock": {Simulated: true}})
+	on, off := ProviderConfig{Enabled: true}, ProviderConfig{}
+	tests := map[string]struct {
+		mode      Mode
+		providers map[string]ProviderConfig
+		want      []string
+	}{
+		"mock is the default":        {Simulation, nil, []string{"mock"}},
+		"mock enabled":               {Simulation, map[string]ProviderConfig{"mock": on}, []string{"mock"}},
+		"mock disabled":              {Simulation, map[string]ProviderConfig{"mock": off}, nil},
+		"cloud is never the default": {DryRun, nil, nil},
+		"cloud enabled":              {DryRun, map[string]ProviderConfig{"cloud": on}, []string{"cloud"}},
+		"cloud in simulation":        {Simulation, map[string]ProviderConfig{"cloud": on}, []string{"mock"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := &Config{Mode: tt.mode, Providers: tt.providers}
+			assert.Equal(t, tt.want, cfg.activeProviders())
 		})
 	}
 }

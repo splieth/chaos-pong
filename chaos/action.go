@@ -26,7 +26,8 @@ type Result struct {
 	Timestamp time.Time
 }
 
-// Failed returns an unsuccessful result for target, which may be empty.
+// Failed returns an unsuccessful result for target. An empty target means
+// that nothing was touched, so the Engine is free to try another action.
 func Failed(target, message string) Result {
 	return Result{Target: target, Message: message}
 }

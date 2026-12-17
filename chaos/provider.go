@@ -5,7 +5,8 @@ import "context"
 // Provider is a source of chaos actions.
 type Provider struct {
 	// Simulated providers never touch anything real. Simulation mode uses
-	// only these, the other modes use only the rest.
+	// only these, the other modes use only the rest. They are enabled unless
+	// the config mentions them without enabling them.
 	Simulated bool
 	// Actions lists the action names allowed in the config.
 	Actions []string

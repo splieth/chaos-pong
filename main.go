@@ -9,6 +9,7 @@ import (
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/aws"
 	_ "github.com/splieth/chaos-pong/chaos/gcp"
+	_ "github.com/splieth/chaos-pong/chaos/mock"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
 )
