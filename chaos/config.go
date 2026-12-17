@@ -118,35 +118,43 @@ func (c *Config) Validate() error {
 		fail("timeout must be positive, got %s", c.Timeout)
 	}
 
-	active := 0
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
-		cfg := c.Providers[name]
 		provider, ok := providers[name]
 		if !ok {
 			fail("unknown provider %q, available: %s", name, strings.Join(slices.Sorted(maps.Keys(providers)), ", "))
 			continue
 		}
-		for _, action := range cfg.Actions {
+		for _, action := range c.Providers[name].Actions {
 			if !slices.Contains(provider.Actions, action) {
 				fail("unknown action %q for provider %s, available: %s", action, name, strings.Join(provider.Actions, ", "))
 			}
 		}
-		if !c.uses(provider, cfg) {
-			continue
-		}
-		active++
-		if c.Mode == Live && len(cfg.Actions) == 0 {
+	}
+
+	active := c.activeProviders()
+	if len(active) == 0 && (c.Mode == DryRun || c.Mode == Live) {
+		fail("mode %s needs an enabled cloud provider", c.Mode)
+	}
+	for _, name := range active {
+		if c.Mode == Live && len(c.Providers[name].Actions) == 0 {
 			fail("provider %s has to list its actions in live mode", name)
 		}
-	}
-	if active == 0 && (c.Mode == DryRun || c.Mode == Live) {
-		fail("mode %s needs an enabled cloud provider", c.Mode)
 	}
 
 	return errors.Join(errs...)
 }
 
-// uses reports whether a provider takes part in the configured mode.
-func (c *Config) uses(provider Provider, cfg ProviderConfig) bool {
-	return cfg.Enabled && provider.Simulated == (c.Mode == Simulation)
+// activeProviders returns the sorted names of all providers that take part in
+// the configured mode.
+func (c *Config) activeProviders() []string {
+	var active []string
+	for _, name := range slices.Sorted(maps.Keys(providers)) {
+		provider := providers[name]
+		cfg, mentioned := c.Providers[name]
+		enabled := cfg.Enabled || (provider.Simulated && !mentioned)
+		if enabled && provider.Simulated == (c.Mode == Simulation) {
+			active = append(active, name)
+		}
+	}
+	return active
 }

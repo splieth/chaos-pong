@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math/rand"
-	"slices"
 	"sync"
 	"time"
 )
@@ -116,12 +114,8 @@ func newScope(name string, cfg *Config) (*scope, error) {
 	result := &scope{}
 	env := Env{Scope: name, DryRun: cfg.Mode == DryRun}
 
-	for _, providerName := range slices.Sorted(maps.Keys(cfg.Providers)) {
-		provider, providerCfg := providers[providerName], cfg.Providers[providerName]
-		if !cfg.uses(provider, providerCfg) {
-			continue
-		}
-		stage, err := provider.New(env, providerCfg)
+	for _, providerName := range cfg.activeProviders() {
+		stage, err := providers[providerName].New(env, cfg.Providers[providerName])
 		if err != nil {
 			return nil, fmt.Errorf("creating chaos provider %s: %w", providerName, err)
 		}
@@ -133,8 +127,9 @@ func newScope(name string, cfg *Config) (*scope, error) {
 	return result, nil
 }
 
-// Trigger runs a random action against the player's infrastructure. It
-// reports every problem as a failed result.
+// Trigger runs a random action against the player's infrastructure. If that
+// one finds nothing to hit, it tries the others. It reports every problem as a
+// failed result.
 //
 // Sending the same event again is safe: it returns the first result, even if
 // that was a failure. After a timeout nobody knows whether the resource
@@ -214,18 +209,27 @@ func (s *scope) resources(ctx context.Context) (Resources, error) {
 	return sum, nil
 }
 
+// runRandom tries the actions in random order until one of them hits
+// something.
 func (e *Engine) runRandom(ctx context.Context, scope *scope) Result {
-	if len(scope.actions) == 0 {
-		return rejected("no chaos actions available")
-	}
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
-	chosen := scope.actions[rand.Intn(len(scope.actions))]
+	result := rejected("no chaos actions available")
+	for _, i := range rand.Perm(len(scope.actions)) {
+		result = scope.actions[i].execute(ctx)
+		if result.Success || result.Target != "" || ctx.Err() != nil {
+			break
+		}
+	}
+	return result
+}
+
+func (p providerAction) execute(ctx context.Context) Result {
 	start := time.Now()
-	result := chosen.action.Execute(ctx)
-	result.Provider = chosen.provider
-	result.Action = chosen.action.Name()
+	result := p.action.Execute(ctx)
+	result.Provider = p.provider
+	result.Action = p.action.Name()
 	result.Timestamp = start
 	result.Duration = time.Since(start)
 	return result

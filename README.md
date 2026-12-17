@@ -68,7 +68,7 @@ make run ARGS="-config my-chaos.yaml"
 | `mode` | `simulation`, `dry-run`, `live` | `simulation` |
 | `infrastructure` | `separate` (each player has their own resources), `shared` (both hit the same ones) | `separate` |
 | `timeout` | Maximum time for one action, for example `10s` | `10s` |
-| `providers` | Cloud providers with their options and actions | none |
+| `providers` | Providers with their options and actions | `mock` |
 
 [`chaos.yaml`](chaos.yaml) has an example for every provider. The game checks the config on startup and won't start if something is wrong with it.
 
@@ -82,7 +82,19 @@ make run ARGS="-config my-chaos.yaml"
 
 The active mode is shown at the bottom left of the game.
 
-There is no simulated provider yet ([#34](https://github.com/splieth/chaos-pong/issues/34)), GCP is only a placeholder, and scoring doesn't trigger chaos yet ([#5](https://github.com/splieth/chaos-pong/issues/5)).
+GCP is only a placeholder, and scoring doesn't trigger chaos yet ([#5](https://github.com/splieth/chaos-pong/issues/5)).
+
+### Mock Provider
+
+The `mock` provider makes up its own infrastructure, so you can play without a cloud account. It is on by default in simulation mode. If you list it in the config, it needs `enabled: true` like any other provider.
+
+| Option | Default | Destroyed by |
+|---|---|---|
+| `instances` | 5 | `instance-terminate` |
+| `volumes` | 3 | `volume-destroy` |
+| `databases` | 2 | `database-drop` |
+
+With `infrastructure: separate` every player gets this many, with `shared` they split them. Whatever is gone stays gone until the next match.
 
 ### Safety
 
@@ -119,7 +131,7 @@ type Action interface {
 
 `New` gets the provider's config and a `chaos.Env`. `Env.Scope` names the infrastructure the actions may hit: the name of a player, or `shared`. With `Env.DryRun` set, they must not change anything.
 
-`Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Return errors as a failed result so a broken action can't end the game.
+`Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Leave the target empty only if nothing was touched, because the engine then tries another action. Return errors as a failed result so a broken action can't end the game.
 
 A stage can also count its resources. The engine uses that for the health of each player.
 

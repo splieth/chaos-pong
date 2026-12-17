@@ -13,6 +13,15 @@ timeout: 10s
 # An empty or missing actions list means all actions. Live mode insists on
 # an explicit list.
 providers:
+  mock:
+    enabled: true
+    instances: 5
+    volumes: 3
+    databases: 2
+    actions:
+      - instance-terminate
+      - volume-destroy
+      - database-drop
   aws:
     enabled: false
     region: "eu-central-1"

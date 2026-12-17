@@ -235,6 +235,45 @@ func TestTrigger_WithoutActions(t *testing.T) {
 	assert.Equal(t, "no chaos actions available", result.Message)
 }
 
+func TestTrigger_TriesAnotherActionIfNothingWasHit(t *testing.T) {
+	tests := map[string]struct {
+		first     Result
+		wantCalls int
+	}{
+		"nothing there":    {Failed("", "nothing left"), 1},
+		"hit but survived": {Failed("i-1", "denied"), 0},
+		"destroyed":        {Succeeded("i-1", ""), 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The order is random, so only look at runs that start with "first".
+			for range 50 {
+				var order []string
+				action := func(name string, result Result) Action {
+					return fakeAction{name, func(context.Context) Result {
+						order = append(order, name)
+						return result
+					}}
+				}
+				withProviders(t, map[string]Provider{"mock": {Simulated: true, New: func(Env, ProviderConfig) (Stage, error) {
+					return Stage{Actions: []Action{action("first", tt.first), action("second", Succeeded("vol-1", ""))}}, nil
+				}}})
+				engine, err := NewEngine(DefaultConfig(), "mario")
+				require.NoError(t, err)
+
+				result := engine.Trigger(context.Background(), Event{ID: "1", Player: "mario"})
+
+				if order[0] == "second" {
+					assert.Len(t, order, 1)
+					continue
+				}
+				assert.Len(t, order, 1+tt.wantCalls)
+				assert.Equal(t, order[len(order)-1], result.Action)
+			}
+		})
+	}
+}
+
 func TestTrigger_TimesOut(t *testing.T) {
 	engine := engineWith(t, func(c *Config) { c.Timeout = time.Millisecond }, func(ctx context.Context) Result {
 		<-ctx.Done()
