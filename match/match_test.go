@@ -70,10 +70,12 @@ func missBall(m *Match, side sim.Side) []Hit {
 	return hits
 }
 
-// settle waits for the worker and returns the hits it has finished.
-func settle(m *Match) []Hit {
+// missAndWait plays until side misses the ball and the chaos is over. The hit can
+// arrive in the same tick as the miss or later, so it collects both.
+func missAndWait(m *Match, side sim.Side) []Hit {
+	hits := missBall(m, side)
 	synctest.Wait()
-	return m.Step(sim.Input{})
+	return append(hits, m.Step(sim.Input{})...)
 }
 
 func TestStep_OneEventPerMiss(t *testing.T) {
@@ -88,8 +90,7 @@ func TestStep_OneEventPerMiss(t *testing.T) {
 
 		var hits []Hit
 		for _, side := range []sim.Side{sim.Left, sim.Right, sim.Left} {
-			hits = append(hits, missBall(m, side)...)
-			hits = append(hits, settle(m)...)
+			hits = append(hits, missAndWait(m, side)...)
 		}
 
 		require.Len(t, engine.events, 3)
@@ -114,8 +115,7 @@ func TestStep_ReturnsFailures(t *testing.T) {
 		}})
 		defer m.Close()
 
-		missBall(m, sim.Left)
-		hits := settle(m)
+		hits := missAndWait(m, sim.Left)
 
 		require.Len(t, hits, 1)
 		assert.False(t, hits[0].Result.Success)
@@ -152,10 +152,8 @@ func TestDamage_CountsEachResourceOnce(t *testing.T) {
 		}})
 		defer m.Close()
 
-		missBall(m, sim.Left)
-		first := settle(m)
-		missBall(m, sim.Right)
-		second := settle(m)
+		first := missAndWait(m, sim.Left)
+		second := missAndWait(m, sim.Right)
 
 		require.Len(t, first, 1)
 		require.Len(t, second, 1)
@@ -182,13 +180,11 @@ func TestStatus_FollowsTheHits(t *testing.T) {
 		assert.Equal(t, 3, m.Status().Players["left"].Remaining)
 
 		remaining = 2
-		missBall(m, sim.Left)
-		settle(m)
+		missAndWait(m, sim.Left)
 		assert.Equal(t, 2, m.Status().Players["left"].Remaining)
 
 		failing = true
-		missBall(m, sim.Left)
-		settle(m)
+		missAndWait(m, sim.Left)
 		assert.Equal(t, chaos.Live, m.Status().Mode)
 		_, known := m.Status().Players["left"].Health()
 		assert.False(t, known, "better unknown than outdated")
@@ -205,8 +201,7 @@ func TestNew_StatusFails(t *testing.T) {
 func TestHits_StartEmptyForEveryMatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first := newMatch(t, &fakeChaos{trigger: destroy})
-		missBall(first, sim.Left)
-		settle(first)
+		missAndWait(first, sim.Left)
 		missBall(first, sim.Right)
 		first.Close()
 
@@ -263,10 +258,8 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 		defer m.Close()
 
 		for range total {
-			missBall(m, sim.Left)
-			settle(m)
-			missBall(m, sim.Right)
-			settle(m)
+			missAndWait(m, sim.Left)
+			missAndWait(m, sim.Right)
 		}
 
 		assert.Equal(t, total, m.Damage(sim.Left)+m.Damage(sim.Right))
