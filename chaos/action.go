@@ -1,3 +1,6 @@
+// Package chaos breaks infrastructure on request. It doesn't know which game
+// is asking: a game creates an Engine for its players, sends an Event whenever
+// one of them messes up and shows the Status.
 package chaos
 
 import (

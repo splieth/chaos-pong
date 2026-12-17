@@ -11,19 +11,19 @@ const instanceTerminateName = "instance-terminate"
 func init() {
 	chaos.RegisterProvider("gcp", chaos.Provider{
 		Actions: []string{instanceTerminateName},
-		New:     newActions,
+		New:     newStage,
 	})
 }
 
-func newActions(_ chaos.Env, cfg chaos.ProviderConfig) ([]chaos.Action, error) {
-	var actions []chaos.Action
+func newStage(_ chaos.Env, cfg chaos.ProviderConfig) (chaos.Stage, error) {
+	var stage chaos.Stage
 	if cfg.HasAction(instanceTerminateName) {
-		actions = append(actions, instanceTerminate{
+		stage.Actions = append(stage.Actions, instanceTerminate{
 			project: cfg.Options["project"],
 			zone:    cfg.Options["zone"],
 		})
 	}
-	return actions, nil
+	return stage, nil
 }
 
 // instanceTerminate is a placeholder and always fails.

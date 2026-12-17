@@ -89,13 +89,26 @@ There is no simulated provider yet ([#34](https://github.com/splieth/chaos-pong/
 Live mode deletes things for good. Use an account where that is fine.
 
 - `mode: live` only works together with the `-live` flag, and every enabled provider has to list its actions.
-- AWS actions only touch resources with the tag `chaos-pong`. Its value is `left` or `right` for separate infrastructure and `shared` for a shared stage.
+- AWS actions only touch resources with the tag `chaos-engine`. Its value is the player, so `left` or `right`, for separate infrastructure and `shared` for a shared stage.
 - EBS volumes need the tag themselves. Tagging the instance is not enough. Terminating a tagged instance still deletes volumes that are set to "delete on termination", tagged or not.
 - Try `dry-run` with the same config first.
 
+### Using the Engine in Another Game
+
+The `chaos` package doesn't know anything about Pong. Create an engine with the names of your players, as many as you like, and send it an event when one of them messes up:
+
+```go
+engine, err := chaos.NewEngine(cfg, "mario", "luigi", "peach")
+
+result := engine.Trigger(ctx, chaos.Event{ID: "banana-17", Player: "luigi"})
+status, err := engine.Status(ctx)
+```
+
+Every event needs its own ID. If you send the same one twice, you get the first result again and nothing else breaks. Import the providers you want, for example `_ "github.com/splieth/chaos-pong/chaos/aws"`.
+
 ### Adding a Provider
 
-Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `main.go`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that builds the actions:
+Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `main.go`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that returns a `chaos.Stage` with the actions:
 
 ```go
 type Action interface {
@@ -104,9 +117,11 @@ type Action interface {
 }
 ```
 
-`New` gets the provider's config and a `chaos.Env`. `Env.Scope` names the infrastructure the actions may hit: `left`, `right` or `shared`. With `Env.DryRun` set, they must not change anything.
+`New` gets the provider's config and a `chaos.Env`. `Env.Scope` names the infrastructure the actions may hit: the name of a player, or `shared`. With `Env.DryRun` set, they must not change anything.
 
 `Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Return errors as a failed result so a broken action can't end the game.
+
+A stage can also count its resources. The engine uses that for the health of each player.
 
 ## License
 
