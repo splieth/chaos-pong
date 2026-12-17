@@ -18,34 +18,34 @@ const (
 	ebsDestroyName        = "ebs-destroy"
 
 	// scopeTag marks resources as fair game. Its value is the scope.
-	scopeTag = "chaos-pong"
+	scopeTag = "chaos-engine"
 )
 
 func init() {
 	chaos.RegisterProvider("aws", chaos.Provider{
 		Actions: []string{instanceTerminateName, ebsDestroyName},
-		New:     newActions,
+		New:     newStage,
 	})
 }
 
-func newActions(env chaos.Env, cfg chaos.ProviderConfig) ([]chaos.Action, error) {
+func newStage(env chaos.Env, cfg chaos.ProviderConfig) (chaos.Stage, error) {
 	region := cfg.Options["region"]
 	if region == "" {
-		return nil, errors.New("region is missing")
+		return chaos.Stage{}, errors.New("region is missing")
 	}
 	client, err := newClient(region, cfg.Options["profile"])
 	if err != nil {
-		return nil, err
+		return chaos.Stage{}, err
 	}
 
-	var actions []chaos.Action
+	var stage chaos.Stage
 	if cfg.HasAction(instanceTerminateName) {
-		actions = append(actions, instanceTerminate{client: client, env: env})
+		stage.Actions = append(stage.Actions, instanceTerminate{client: client, env: env})
 	}
 	if cfg.HasAction(ebsDestroyName) {
-		actions = append(actions, ebsDestroy{client: client, env: env})
+		stage.Actions = append(stage.Actions, ebsDestroy{client: client, env: env})
 	}
-	return actions, nil
+	return stage, nil
 }
 
 func newClient(region, profile string) (ec2iface.EC2API, error) {

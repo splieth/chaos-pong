@@ -80,23 +80,23 @@ func (f *fakeEC2) DeleteVolumeWithContext(_ aws.Context, in *ec2.DeleteVolumeInp
 }
 
 var (
-	live   = chaos.Env{Scope: "left"}
-	dryRun = chaos.Env{Scope: "left", DryRun: true}
+	live   = chaos.Env{Scope: "mario"}
+	dryRun = chaos.Env{Scope: "mario", DryRun: true}
 )
 
-func TestNewActions(t *testing.T) {
+func TestNewStage(t *testing.T) {
 	region := map[string]string{"region": "eu-central-1"}
 
-	actions, err := newActions(live, chaos.ProviderConfig{Options: region})
+	stage, err := newStage(live, chaos.ProviderConfig{Options: region})
 	require.NoError(t, err)
-	assert.Len(t, actions, 2)
+	assert.Len(t, stage.Actions, 2)
 
-	actions, err = newActions(live, chaos.ProviderConfig{Options: region, Actions: []string{ebsDestroyName}})
+	stage, err = newStage(live, chaos.ProviderConfig{Options: region, Actions: []string{ebsDestroyName}})
 	require.NoError(t, err)
-	require.Len(t, actions, 1)
-	assert.Equal(t, ebsDestroyName, actions[0].Name())
+	require.Len(t, stage.Actions, 1)
+	assert.Equal(t, ebsDestroyName, stage.Actions[0].Name())
 
-	_, err = newActions(live, chaos.ProviderConfig{})
+	_, err = newStage(live, chaos.ProviderConfig{})
 	assert.ErrorContains(t, err, "region is missing")
 }
 
@@ -106,12 +106,12 @@ func TestListing_OnlyFindsTaggedResourcesInUse(t *testing.T) {
 	instances, err := runningInstances(context.Background(), client, "shared")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"i-1", "i-2"}, instances)
-	assert.Equal(t, map[string]string{"tag:chaos-pong": "shared", "instance-state-name": "running"}, client.filters)
+	assert.Equal(t, map[string]string{"tag:chaos-engine": "shared", "instance-state-name": "running"}, client.filters)
 
 	volumes, err := attachedVolumes(context.Background(), client, "shared")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"vol-1", "vol-2"}, volumes)
-	assert.Equal(t, map[string]string{"tag:chaos-pong": "shared", "attachment.status": "attached"}, client.filters)
+	assert.Equal(t, map[string]string{"tag:chaos-engine": "shared", "attachment.status": "attached"}, client.filters)
 }
 
 func TestInstanceTerminate_Live(t *testing.T) {
@@ -121,7 +121,7 @@ func TestInstanceTerminate_Live(t *testing.T) {
 
 	assert.Equal(t, chaos.Succeeded("i-1", "Terminated EC2 instance"), result)
 	assert.Equal(t, []string{"i-1"}, client.terminated)
-	assert.Equal(t, "left", client.filters["tag:chaos-pong"])
+	assert.Equal(t, "mario", client.filters["tag:chaos-engine"])
 }
 
 func TestInstanceTerminate_DryRun(t *testing.T) {
@@ -142,7 +142,7 @@ func TestEBSDestroy_Live(t *testing.T) {
 	assert.Equal(t, chaos.Succeeded("vol-1", "Destroyed EBS volume"), result)
 	assert.Equal(t, []string{"vol-1"}, client.detached)
 	assert.Equal(t, []string{"vol-1"}, client.deleted)
-	assert.Equal(t, "left", client.filters["tag:chaos-pong"])
+	assert.Equal(t, "mario", client.filters["tag:chaos-engine"])
 }
 
 func TestEBSDestroy_DryRun(t *testing.T) {
@@ -164,10 +164,10 @@ func TestActions_Failures(t *testing.T) {
 		action func(ec2iface.EC2API, chaos.Env) chaos.Action
 		want   chaos.Result
 	}{
-		"no instances":    {&fakeEC2{}, newTerminate, chaos.Failed("", "no running instances tagged chaos-pong=left")},
+		"no instances":    {&fakeEC2{}, newTerminate, chaos.Failed("", "no running instances tagged chaos-engine=mario")},
 		"list instances":  {&fakeEC2{listErr: denied}, newTerminate, chaos.Failed("", "listing instances: denied")},
 		"terminate fails": {&fakeEC2{instances: instances, terminateErr: denied}, newTerminate, chaos.Failed("i-1", "terminating instance: denied")},
-		"no volumes":      {&fakeEC2{}, newDestroy, chaos.Failed("", "no attached EBS volumes tagged chaos-pong=left")},
+		"no volumes":      {&fakeEC2{}, newDestroy, chaos.Failed("", "no attached EBS volumes tagged chaos-engine=mario")},
 		"list volumes":    {&fakeEC2{listErr: denied}, newDestroy, chaos.Failed("", "listing volumes: denied")},
 		"detach fails":    {&fakeEC2{volumes: volumes, detachErr: denied}, newDestroy, chaos.Failed("vol-1", "detaching volume: denied")},
 		"delete fails":    {&fakeEC2{volumes: volumes, deleteErr: denied}, newDestroy, chaos.Failed("vol-1", "deleting volume: denied")},

@@ -14,16 +14,16 @@ func TestInstanceTerminate_NotImplemented(t *testing.T) {
 	assert.Equal(t, "GCP chaos not yet implemented", result.Message)
 }
 
-func TestNewActions_AllByDefault(t *testing.T) {
-	actions, err := newActions(chaos.Env{Scope: "left"}, chaos.ProviderConfig{
+func TestNewStage_AllByDefault(t *testing.T) {
+	stage, err := newStage(chaos.Env{Scope: "mario"}, chaos.ProviderConfig{
 		Options: map[string]string{"project": "test-project", "zone": "us-central1-a"},
 	})
 	assert.NoError(t, err)
-	assert.Equal(t, []chaos.Action{instanceTerminate{project: "test-project", zone: "us-central1-a"}}, actions)
+	assert.Equal(t, []chaos.Action{instanceTerminate{project: "test-project", zone: "us-central1-a"}}, stage.Actions)
 }
 
-func TestNewActions_Filtered(t *testing.T) {
-	actions, err := newActions(chaos.Env{Scope: "left"}, chaos.ProviderConfig{Actions: []string{"nonexistent-action"}})
+func TestNewStage_Filtered(t *testing.T) {
+	stage, err := newStage(chaos.Env{Scope: "mario"}, chaos.ProviderConfig{Actions: []string{"nonexistent-action"}})
 	assert.NoError(t, err)
-	assert.Empty(t, actions)
+	assert.Empty(t, stage.Actions)
 }

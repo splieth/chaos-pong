@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/aws"
 	_ "github.com/splieth/chaos-pong/chaos/gcp"
+	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
 )
 
@@ -21,13 +23,17 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg.AllowLive = *live
-	// TODO(#5): hand the engines to the match. For now this only stops a
-	// broken config before the match.
-	if _, err := chaos.NewEngines(cfg); err != nil {
+	engine, err := chaos.NewEngine(cfg, string(sim.Left), string(sim.Right))
+	if err != nil {
 		log.Fatalf("invalid chaos config:\n%v", err)
 	}
+	status, err := engine.Status(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	game, err := ui.New(os.Getenv("PWD"), cfg.Mode)
+	// TODO(#5): trigger the engine when somebody misses.
+	game, err := ui.New(os.Getenv("PWD"), status.Mode)
 	if err != nil {
 		log.Fatal(err)
 	}
