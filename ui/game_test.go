@@ -1,17 +1,19 @@
 package ui
 
 import (
+	"context"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestNew(t *testing.T) {
-	game, err := New("..", chaos.Simulation)
+	game, err := New("..", match.New(sim.New(1), nil), chaos.Simulation)
 
 	require.NoError(t, err)
 	assert.Equal(t, sim.BallSize, game.ball.Bounds().Dx(), "sprite and collisions have to agree")
@@ -20,8 +22,17 @@ func TestNew(t *testing.T) {
 }
 
 func TestNew_MissingImage(t *testing.T) {
-	_, err := New(t.TempDir(), chaos.Simulation)
+	_, err := New(t.TempDir(), match.New(sim.New(1), nil), chaos.Simulation)
 	assert.ErrorContains(t, err, "loading ball image")
+}
+
+func TestUpdate_StopsWhenDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	game := &Game{match: match.New(sim.New(1), nil), done: ctx.Done()}
+
+	assert.NoError(t, game.Update())
+	cancel()
+	assert.ErrorIs(t, game.Update(), ebiten.Termination)
 }
 
 func TestLayout_IgnoresWindowSize(t *testing.T) {

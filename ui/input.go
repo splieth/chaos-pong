@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"os"
-
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/splieth/chaos-pong/sim"
 )
@@ -23,12 +21,5 @@ func readMove(up, down ebiten.Key) sim.Move {
 		return sim.Down
 	default:
 		return sim.Stay
-	}
-}
-
-// handleExit terminates the process when Escape is pressed.
-func handleExit() {
-	if ebiten.IsKeyPressed(ebiten.KeyEscape) {
-		os.Exit(0)
 	}
 }
