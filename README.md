@@ -1,27 +1,36 @@
 # chaos-pong
 
-> A classic Pong game with a twist: lose a round and it wreaks havoc on your cloud infrastructure.
+> A classic Pong game with a twist: miss the ball and it wreaks havoc on your cloud infrastructure.
+
+![The left player just missed the ball and lost a volume](docs/screenshot.png)
 
 ## Motivation
 
 Chaos engineering is the practice of deliberately introducing failures into systems to build confidence in their resilience. Tools like Netflix's Chaos Monkey have shown that randomly terminating infrastructure can expose weaknesses before they cause real outages.
 
-But chaos engineering can feel abstract and low-stakes when it's just a cron job running in the background. Chaos Pong makes it personal. Every missed ball triggers real destruction in your cloud account -- terminated EC2 instances, deleted EBS volumes, or whatever chaos actions you've configured. Suddenly, your Pong skills directly determine whether your infrastructure survives.
+But chaos engineering can feel abstract and low-stakes when it's just a cron job running in the background. Chaos Pong makes it personal. Every missed ball destroys something, and your Pong skills decide whether your infrastructure survives.
 
-It's chaos engineering meets gamification: defend your cloud with your paddle.
+By default that infrastructure is made up, so you can play without a cloud account. If you are brave enough, point it at AWS.
 
-## Features
+## What Works
 
-- Classic two-player Pong with keyboard controls
-- Multiplayer mode via WebSocket (server/client architecture)
-- Configurable chaos actions triggered on score
-- Multi-provider support (AWS, GCP) via a plugin-based provider system
-- YAML configuration for providers, regions, and action selection
+- Two players on one keyboard
+- Every missed ball triggers a random chaos action in the background
+- A made-up infrastructure to destroy, separate for each player or shared
+- A panel with the health of the infrastructure and the latest hits
+- Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real. This is experimental, see [AWS](#aws).
+
+## What Is Planned
+
+- Multiplayer over the network ([#10](https://github.com/splieth/chaos-pong/issues/10))
+- GCP, and an AWS provider you can rely on ([#44](https://github.com/splieth/chaos-pong/issues/44))
+- Losing the match when your infrastructure is gone ([#47](https://github.com/splieth/chaos-pong/issues/47))
+- Power-ups, sounds and more, see the [milestones](https://github.com/splieth/chaos-pong/milestones)
 
 ## Prerequisites
 
-- Go 1.22+
-- AWS credentials configured (for AWS chaos actions)
+- Go 1.25+
+- AWS credentials, only for `dry-run` and `live`
 
 ## Getting Started
 
@@ -43,17 +52,7 @@ make test
 
 ## Multiplayer
 
-Start the server, then connect two clients:
-
-```bash
-# Terminal 1: start the server
-make server
-
-# Terminal 2 & 3: connect clients
-make client
-```
-
-The game begins once two clients are connected.
+You can't play over the network yet. There is a server in `server/` and a client in `client/`, but so far the server only assigns the sides and logs the key presses. `make client` also crashes on startup because it doesn't find its images ([#38](https://github.com/splieth/chaos-pong/issues/38)).
 
 ## Chaos Configuration
 
@@ -77,18 +76,18 @@ make run ARGS="-config my-chaos.yaml"
 | Mode | Providers | What happens |
 |---|---|---|
 | `simulation` | simulated only | Never calls a cloud API |
-| `dry-run` | AWS, GCP | Asks the cloud whether the action would work, destroys nothing |
-| `live` | AWS, GCP | Destroys real resources |
+| `dry-run` | AWS | Asks the cloud whether the action would work, destroys nothing |
+| `live` | AWS | Destroys real resources |
 
 The active mode is shown at the top of the chaos panel next to the field.
 
-GCP is only a placeholder.
+GCP is only a placeholder. You can enable it, but every action fails.
 
 ### What Happens on a Miss
 
 Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
 
-The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. Only the mock provider can count its resources so far, with the others the health is unknown.
+The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. Without the mock provider, the health is unknown.
 
 Everything also goes to the terminal:
 
@@ -110,6 +109,19 @@ The `mock` provider makes up its own infrastructure, so you can play without a c
 | `databases` | 2 | `database-drop` |
 
 With `infrastructure: separate` every player gets this many, with `shared` they split them. Whatever is gone stays gone until the next match.
+
+### AWS
+
+| Action | What it does |
+|---|---|
+| `ec2-instance-terminate` | Terminates a running instance |
+| `ebs-destroy` | Detaches a volume by force and deletes it |
+
+The provider has only been tried against a simulated AWS, never against a real account. Known problems ([#44](https://github.com/splieth/chaos-pong/issues/44)):
+
+- `ebs-destroy` doesn't wait until the volume is detached. Deleting it can fail, which leaves you with a detached volume.
+- It can't count its resources, so the panel shows no health.
+- Nothing limits how much a match can destroy. Every miss costs another resource until no tagged ones are left.
 
 ### Safety
 
