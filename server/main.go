@@ -1,24 +1,19 @@
 package main
 
 import (
-	"fmt"
+	"errors"
 	"log"
 	"math/rand"
 	"net/http"
-	"strconv"
-	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/splieth/chaos-pong/protocol"
+	"github.com/splieth/chaos-pong/sim"
 )
 
-// side represents which side of the play field a client is assigned to.
-type side int
-
-const (
-	LEFT side = iota
-	RIGHT
-	NONE
-)
+// maxMessageSize is plenty for anything a client has to say, in bytes.
+const maxMessageSize = 1024
 
 // Server manages connected clients and tracks whether the game has started.
 type Server struct {
@@ -30,9 +25,9 @@ type Server struct {
 // bidirectional WebSocket communication.
 type Client struct {
 	ID      string
-	Side    side
-	Egress  chan string
-	Ingress chan string
+	Side    sim.Side // empty if both sides are taken
+	Egress  chan protocol.Message
+	Ingress chan protocol.Message
 }
 
 var server Server
@@ -50,14 +45,14 @@ func randSeq(n int) string {
 
 // assignSide returns the side for the next client based on how many
 // clients are already connected.
-func assignSide(clientCount int) side {
+func assignSide(clientCount int) sim.Side {
 	switch clientCount {
 	case 0:
-		return LEFT
+		return sim.Left
 	case 1:
-		return RIGHT
+		return sim.Right
 	default:
-		return NONE
+		return ""
 	}
 }
 
@@ -67,8 +62,8 @@ func createClient() Client {
 	return Client{
 		ID:      randSeq(5),
 		Side:    assignSide(len(server.Clients)),
-		Ingress: make(chan string),
-		Egress:  make(chan string),
+		Ingress: make(chan protocol.Message),
+		Egress:  make(chan protocol.Message),
 	}
 }
 
@@ -83,34 +78,32 @@ func deregisterClient(clientID string) {
 	server.Clients = remaining
 }
 
-// readMessages continuously reads from the WebSocket connection and
-// forwards messages to the client's ingress channel. Returns on error.
-func readMessages(conn *websocket.Conn, ch chan string) {
+// readMessages forwards everything the client sends to its ingress channel and
+// skips what it can't read. It returns when the connection breaks.
+func readMessages(conn *websocket.Conn, ch chan protocol.Message) {
 	for {
-		_, message, err := conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			log.Println("read:", err)
 			return
 		}
-		ch <- string(message)
+		message, err := protocol.Decode(raw)
+		if err != nil {
+			log.Println("skipped:", err)
+			continue
+		}
+		ch <- message
 	}
 }
 
 // handleMessage processes an inbound message from a client.
-// Movement messages have the format "m <clientID> <direction>".
-func handleMessage(msg string) {
-	if !strings.HasPrefix(msg, "m") {
-		log.Println(msg)
-		return
+func handleMessage(client Client, message protocol.Message) {
+	switch message := message.(type) {
+	case protocol.Input:
+		log.Printf("%s (%s) moved: %d", client.ID, client.Side, message.Move)
+	default:
+		log.Printf("%s sent an unexpected %T", client.ID, message)
 	}
-	parts := strings.Split(msg, " ")
-	if len(parts) < 3 {
-		log.Println("malformed movement message:", msg)
-		return
-	}
-	clientID := parts[1]
-	direction := parts[2]
-	log.Printf("%s moved: %s", clientID, direction)
 }
 
 // register handles the /register WebSocket endpoint. It upgrades the
@@ -122,8 +115,14 @@ func register(w http.ResponseWriter, r *http.Request) {
 		log.Print("upgrade:", err)
 		return
 	}
+	defer conn.Close()
+	conn.SetReadLimit(maxMessageSize)
 
-	client := waitForRegister(conn)
+	client, err := waitForRegister(conn)
+	if err != nil {
+		log.Println("register:", err)
+		return
+	}
 	server.Clients = append(server.Clients, client)
 	defer deregisterClient(client.ID)
 
@@ -133,9 +132,9 @@ func register(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case msg := <-client.Ingress:
-			handleMessage(msg)
+			handleMessage(client, msg)
 		case msg := <-client.Egress:
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			if err := send(conn, msg); err != nil {
 				log.Println("write:", err)
 				return
 			}
@@ -143,23 +142,40 @@ func register(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendRegistrationMessage sends the client its assigned ID.
-func sendRegistrationMessage(client Client) {
-	client.Egress <- "r " + client.ID
+func send(conn *websocket.Conn, message protocol.Message) error {
+	raw, err := protocol.Encode(message)
+	if err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.TextMessage, raw)
 }
 
-// waitForRegister blocks until the client sends a registration message ("r"),
-// then creates and returns a new Client.
-func waitForRegister(conn *websocket.Conn) Client {
+// sendRegistrationMessage tells the client which side it plays.
+func sendRegistrationMessage(client Client) {
+	client.Egress <- protocol.Registered{Side: client.Side}
+}
+
+// waitForRegister blocks until the client registers and skips everything else.
+// A client with another protocol version is told why it can't play.
+func waitForRegister(conn *websocket.Conn) (Client, error) {
 	for {
-		_, message, err := conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			log.Println("read:", err)
+			return Client{}, err
+		}
+		message, err := protocol.Decode(raw)
+		if errors.Is(err, protocol.ErrVersion) {
+			reason := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, err.Error())
+			_ = conn.WriteControl(websocket.CloseMessage, reason, time.Now().Add(time.Second))
+			return Client{}, err
+		}
+		if err != nil {
+			log.Println("skipped:", err)
 			continue
 		}
-		if len(message) > 0 && message[0] == 'r' {
-			fmt.Println("Received register")
-			return createClient()
+		if _, ok := message.(protocol.Register); ok {
+			log.Println("Received register")
+			return createClient(), nil
 		}
 	}
 }
@@ -175,7 +191,7 @@ func main() {
 				server.Started = true
 				for _, c := range server.Clients {
 					log.Println("Sending start message to", c.ID)
-					c.Egress <- "s " + c.ID + " " + strconv.Itoa(int(c.Side))
+					c.Egress <- protocol.Start{}
 				}
 			}
 		}

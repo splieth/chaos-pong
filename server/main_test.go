@@ -1,9 +1,17 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/splieth/chaos-pong/protocol"
+	"github.com/splieth/chaos-pong/sim"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func resetServer() {
@@ -49,7 +57,7 @@ func TestAssignSide_FirstClient(t *testing.T) {
 	s := assignSide(0)
 
 	// then
-	assert.Equal(t, LEFT, s)
+	assert.Equal(t, sim.Left, s)
 }
 
 func TestAssignSide_SecondClient(t *testing.T) {
@@ -57,7 +65,7 @@ func TestAssignSide_SecondClient(t *testing.T) {
 	s := assignSide(1)
 
 	// then
-	assert.Equal(t, RIGHT, s)
+	assert.Equal(t, sim.Right, s)
 }
 
 func TestAssignSide_ThirdClient(t *testing.T) {
@@ -65,7 +73,7 @@ func TestAssignSide_ThirdClient(t *testing.T) {
 	s := assignSide(2)
 
 	// then
-	assert.Equal(t, NONE, s)
+	assert.Empty(t, s)
 }
 
 // --- createClient tests ---
@@ -78,7 +86,7 @@ func TestCreateClient_FirstClient(t *testing.T) {
 	client := createClient()
 
 	// then
-	assert.Equal(t, LEFT, client.Side)
+	assert.Equal(t, sim.Left, client.Side)
 	assert.Equal(t, 5, len(client.ID))
 	assert.NotNil(t, client.Ingress)
 	assert.NotNil(t, client.Egress)
@@ -93,7 +101,7 @@ func TestCreateClient_SecondClient(t *testing.T) {
 	client := createClient()
 
 	// then
-	assert.Equal(t, RIGHT, client.Side)
+	assert.Equal(t, sim.Right, client.Side)
 }
 
 func TestCreateClient_UniqueIDs(t *testing.T) {
@@ -152,34 +160,98 @@ func TestDeregisterClient_NonexistentID(t *testing.T) {
 	assert.Equal(t, 1, len(server.Clients))
 }
 
-// --- handleMessage tests ---
+// --- Connection tests ---
 
-func TestHandleMessage_MovementMessage(t *testing.T) {
-	// given / when / then — should not panic
-	assert.NotPanics(t, func() {
-		handleMessage("m abc123 1")
+// connect runs handle on the server side and returns the client side.
+func connect(t *testing.T, handle func(*websocket.Conn)) *websocket.Conn {
+	t.Helper()
+	done := make(chan struct{})
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer conn.Close()
+		handle(conn)
+	}))
+	t.Cleanup(web.Close)
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(web.URL, "http"), nil)
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	t.Cleanup(func() {
+		conn.Close()
+		<-done
 	})
+	return conn
 }
 
-func TestHandleMessage_MalformedMovement(t *testing.T) {
-	// given / when / then — should not panic on short message
-	assert.NotPanics(t, func() {
-		handleMessage("m")
-	})
+func write(t *testing.T, conn *websocket.Conn, messages ...string) {
+	t.Helper()
+	for _, message := range messages {
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(message)))
+	}
 }
 
-func TestHandleMessage_UnknownMessage(t *testing.T) {
-	// given / when / then — should not panic
-	assert.NotPanics(t, func() {
-		handleMessage("x something")
+func TestWaitForRegister_SkipsEverythingElse(t *testing.T) {
+	resetServer()
+	conn := connect(t, func(conn *websocket.Conn) {
+		client, err := waitForRegister(conn)
+		if assert.NoError(t, err) {
+			assert.NoError(t, send(conn, protocol.Registered{Side: client.Side}))
+		}
 	})
+
+	write(t, conn, "r", "", `{"v":1,"type":"teleport","data":{}}`, `{"v":1,"type":"input","data":{"move":1}}`,
+		`{"v":1,"type":"register","data":{}}`)
+
+	_, raw, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"v":1,"type":"registered","data":{"side":"left"}}`, string(raw))
 }
 
-// --- side constants tests ---
+func TestWaitForRegister_OtherVersion(t *testing.T) {
+	conn := connect(t, func(conn *websocket.Conn) {
+		_, err := waitForRegister(conn)
+		assert.ErrorIs(t, err, protocol.ErrVersion)
+	})
 
-func TestSideConstants_AreDistinct(t *testing.T) {
-	// given / when / then
-	assert.NotEqual(t, LEFT, RIGHT)
-	assert.NotEqual(t, LEFT, NONE)
-	assert.NotEqual(t, RIGHT, NONE)
+	write(t, conn, `{"v":99,"type":"register","data":{}}`)
+
+	_, _, err := conn.ReadMessage()
+	assert.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation), "%v", err)
+	assert.ErrorContains(t, err, "protocol version mismatch: got 99, want 1")
+}
+
+func TestWaitForRegister_ClientLeaves(t *testing.T) {
+	conn := connect(t, func(conn *websocket.Conn) {
+		_, err := waitForRegister(conn)
+		assert.Error(t, err)
+	})
+
+	conn.Close()
+}
+
+func TestReadMessages_SkipsWhatItCantRead(t *testing.T) {
+	messages := make(chan protocol.Message, 10)
+	conn := connect(t, func(conn *websocket.Conn) {
+		readMessages(conn, messages)
+		close(messages)
+	})
+
+	write(t, conn, "m abc 1", `{"v":1,"type":"teleport","data":{}}`, `{"v":1,"type":"input","data":{"move":-1}}`)
+	conn.Close()
+
+	var got []protocol.Message
+	for message := range messages {
+		got = append(got, message)
+	}
+	assert.Equal(t, []protocol.Message{protocol.Input{Move: sim.Up}}, got)
+}
+
+func TestHandleMessage_Unexpected(t *testing.T) {
+	assert.NotPanics(t, func() {
+		handleMessage(Client{}, protocol.State{})
+	})
 }
