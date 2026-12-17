@@ -52,7 +52,7 @@ make test
 
 ## Multiplayer
 
-You can't play over the network yet. There is a server in `server/` and a client in `client/`, but so far the server only assigns the sides and logs the key presses. `make client` also crashes on startup because it doesn't find its images ([#38](https://github.com/splieth/chaos-pong/issues/38)).
+You can't play over the network yet. There is a server in `server/` and a client in `client/`, but so far the server only assigns the sides and logs the key presses. Each client plays its own local match ([#42](https://github.com/splieth/chaos-pong/issues/42)).
 
 ## Chaos Configuration
 

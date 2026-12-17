@@ -36,7 +36,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	game, err := ui.New(os.Getenv("PWD"), pong)
+	game, err := ui.New(pong)
 	if err != nil {
 		log.Fatal(err)
 	}

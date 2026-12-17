@@ -46,7 +46,7 @@ func playUntilHits(t *testing.T, m *match.Match, hits int) {
 }
 
 func TestNew(t *testing.T) {
-	game, err := New("..", quietMatch(t))
+	game, err := New(quietMatch(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, sim.BallSize, game.ball.Bounds().Dx(), "sprite and collisions have to agree")
@@ -55,16 +55,11 @@ func TestNew(t *testing.T) {
 	assert.NotPanics(t, func() { game.Draw(ebiten.NewImage(game.Layout(0, 0))) })
 }
 
-func TestNew_MissingImage(t *testing.T) {
-	_, err := New(t.TempDir(), quietMatch(t))
-	assert.ErrorContains(t, err, "loading ball image")
-}
-
 func TestDraw_WithPanel(t *testing.T) {
 	for _, infrastructure := range []chaos.Infrastructure{chaos.Separate, chaos.Shared} {
 		t.Run(string(infrastructure), func(t *testing.T) {
 			m := mockMatch(t, infrastructure)
-			game, err := New("..", m)
+			game, err := New(m)
 			require.NoError(t, err)
 			require.NotNil(t, game.panel)
 			screen := ebiten.NewImage(game.Layout(0, 0))
@@ -101,7 +96,7 @@ func TestFlash(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			game, err := New("..", mockMatch(t, tt.infrastructure))
+			game, err := New(mockMatch(t, tt.infrastructure))
 			require.NoError(t, err)
 
 			game.startFlash(tt.hit)
