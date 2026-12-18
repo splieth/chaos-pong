@@ -37,6 +37,7 @@ func TestNewStage_Resources(t *testing.T) {
 	}{
 		"defaults":     {chaos.ProviderConfig{}, 10, 3},
 		"configured":   {chaos.ProviderConfig{Options: map[string]string{"instances": "20", "databases": "0"}}, 23, 3},
+		"maximum":      {chaos.ProviderConfig{Options: map[string]string{"instances": "1000"}}, 1005, 3},
 		"some actions": {chaos.ProviderConfig{Actions: []string{"volume-destroy"}}, 3, 1},
 	}
 	for name, tt := range tests {

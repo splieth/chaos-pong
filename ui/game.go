@@ -133,7 +133,7 @@ func (g *Game) Update() error {
 	for side := range g.flash {
 		g.flash[side] = max(0, g.flash[side]-1)
 	}
-	for _, hit := range g.match.Step(readInput()) {
+	for _, hit := range g.match.Step(readInput(ebiten.IsKeyPressed)) {
 		log.Println(hit)
 		g.startFlash(hit)
 	}

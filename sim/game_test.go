@@ -5,6 +5,7 @@ import (
 
 	"github.com/splieth/chaos-pong/sim/geom"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -28,6 +29,10 @@ func TestBounceOffWall(t *testing.T) {
 		"left":   {geom.Vector{X: -1, Y: 300}, geom.Vector{X: -1, Y: 1}, leftWall, 300, geom.Vector{X: 1, Y: 1}},
 		"corner": {geom.Vector{X: -1, Y: -1}, geom.Vector{X: -1, Y: -1}, leftWall, -1, geom.Vector{X: 1, Y: -1}},
 		"none":   {geom.Vector{X: 400, Y: 300}, geom.Vector{X: 1, Y: 1}, noWall, 300, geom.Vector{X: 1, Y: 1}},
+
+		// Touching a wall is fine.
+		"at top left":     {geom.Vector{}, geom.Vector{X: -1, Y: -1}, noWall, 0, geom.Vector{X: -1, Y: -1}},
+		"at bottom right": {geom.Vector{X: maxX, Y: maxY}, geom.Vector{X: 1, Y: 1}, noWall, maxY, geom.Vector{X: 1, Y: 1}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -56,6 +61,9 @@ func TestMoveBall_PaddleHits(t *testing.T) {
 		"left, center":               {geom.Vector{X: leftFace + 5, Y: 170}, left, 10, true},
 		"left, bottom edge of ball":  {geom.Vector{X: leftFace + 5, Y: above + 1}, left, 10, true},
 		"left, top edge of ball":     {geom.Vector{X: leftFace + 5, Y: below - 1}, left, 10, true},
+		"left, only just there":      {geom.Vector{X: leftFace + 10, Y: 170}, left, 10, true},
+		"left, touching from above":  {geom.Vector{X: leftFace + 5, Y: above}, left, 10, true},
+		"left, touching from below":  {geom.Vector{X: leftFace + 5, Y: below}, left, 10, true},
 		"left, just above":           {geom.Vector{X: leftFace + 5, Y: above - 1}, left, 10, false},
 		"left, just below":           {geom.Vector{X: leftFace + 5, Y: below + 1}, left, 10, false},
 		"left, not there yet":        {geom.Vector{X: leftFace + 25, Y: 170}, left, 10, false},
@@ -66,6 +74,9 @@ func TestMoveBall_PaddleHits(t *testing.T) {
 		"right, center":              {geom.Vector{X: rightFace - 5, Y: 170}, right, 10, true},
 		"right, bottom edge of ball": {geom.Vector{X: rightFace - 5, Y: above + 1}, right, 10, true},
 		"right, top edge of ball":    {geom.Vector{X: rightFace - 5, Y: below - 1}, right, 10, true},
+		"right, only just there":     {geom.Vector{X: rightFace - 10, Y: 170}, right, 10, true},
+		"right, touching from above": {geom.Vector{X: rightFace - 5, Y: above}, right, 10, true},
+		"right, touching from below": {geom.Vector{X: rightFace - 5, Y: below}, right, 10, true},
 		"right, just above":          {geom.Vector{X: rightFace - 5, Y: above - 1}, right, 10, false},
 		"right, just below":          {geom.Vector{X: rightFace - 5, Y: below + 1}, right, 10, false},
 		"right, flying away":         {geom.Vector{X: rightFace + 5, Y: 170}, left, 10, false},
@@ -124,6 +135,16 @@ func TestStep_FullHeightPaddlesNeverMiss(t *testing.T) {
 
 // --- Points and serve ---
 
+func TestNew(t *testing.T) {
+	g := New(1)
+
+	assert.Equal(t, View{
+		Ball:  geom.Vector{X: 590, Y: 285},
+		Left:  geom.Vector{X: 0, Y: 0},
+		Right: geom.Vector{X: 1155, Y: 0},
+	}, g.View())
+}
+
 func TestStep_MissGivesTheOtherSideAPoint(t *testing.T) {
 	tests := map[Side]struct {
 		ball Ball
@@ -150,8 +171,10 @@ func TestStep_MissGivesTheOtherSideAPoint(t *testing.T) {
 			assert.Positive(t, g.Left.Pos.Y)
 			assert.Equal(t, tt.want, g.Score)
 
+			// The serve goes to the player who got the point.
 			g.Step(Input{})
 			assert.NotEqual(t, center, g.Ball.Pos)
+			assert.Equal(t, side == Left, g.Ball.Pos.X > center.X)
 		})
 	}
 }
@@ -170,22 +193,46 @@ func TestStep_MovesEachPaddleOnItsOwn(t *testing.T) {
 	assert.Equal(t, 110.0, g.Right.Pos.Y)
 }
 
-// --- Determinism ---
+// --- Whole matches ---
+
+// follow moves a paddle towards the ball.
+func follow(p Paddle, b Ball) Move {
+	if b.Pos.Y < p.Pos.Y+p.Height/2 {
+		return Up
+	}
+	return Down
+}
 
 // play runs a match in which both paddles follow the ball, so there are
 // plenty of random bounces.
 func play(seed uint64) *Game {
-	follow := func(p Paddle, b Ball) Move {
-		if b.Pos.Y < p.Pos.Y+p.Height/2 {
-			return Up
-		}
-		return Down
-	}
 	g := New(seed)
 	for range 3000 {
 		g.Step(Input{Left: follow(g.Left, g.Ball), Right: follow(g.Right, g.Ball)})
 	}
 	return g
+}
+
+func TestStep_EveryMissIsOnePoint(t *testing.T) {
+	for seed := range uint64(20) {
+		g := New(seed)
+		var want Score
+		for tick := range 5000 {
+			// Only the right player does anything, so both of them score.
+			switch g.Step(Input{Right: follow(g.Right, g.Ball)}).Missed {
+			case Left:
+				want.Right++
+			case Right:
+				want.Left++
+			}
+
+			pos := g.Ball.Pos
+			onField := pos.X >= 0 && pos.X <= FieldWidth-BallSize && pos.Y >= 0 && pos.Y <= FieldHeight-BallSize
+			require.True(t, onField, "seed %d, tick %d: ball at %v", seed, tick, pos)
+			require.Equal(t, want, g.Score, "seed %d, tick %d", seed, tick)
+		}
+		assert.Positive(t, want.Right, "seed %d", seed)
+	}
 }
 
 func TestStep_SameSeedSameMatch(t *testing.T) {

@@ -178,30 +178,26 @@ func TestNormalize_Diagonal(t *testing.T) {
 	assert.InDelta(t, expected, v.Y, 1e-10)
 }
 
-func TestRandomize_PositiveY(t *testing.T) {
-	// given
-	v := Vector{X: 1, Y: 0.5}
-	originalY := v.Y
+func TestRandomize(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 0))
+	for _, y := range []float64{0.5, 0, -0.5} {
+		seen := map[float64]bool{}
+		for range 100 {
+			v := Vector{X: 1, Y: y}
 
-	// when
-	v.Randomize(rand.New(rand.NewPCG(1, 0)))
+			v.Randomize(rng)
 
-	// then
-	assert.LessOrEqual(t, v.Y, originalY)
-	assert.Equal(t, 1.0, v.X)
-}
-
-func TestRandomize_NegativeY(t *testing.T) {
-	// given
-	v := Vector{X: 1, Y: -0.5}
-	originalY := v.Y
-
-	// when
-	v.Randomize(rand.New(rand.NewPCG(1, 0)))
-
-	// then
-	assert.GreaterOrEqual(t, v.Y, originalY)
-	assert.Equal(t, 1.0, v.X)
+			assert.Equal(t, 1.0, v.X)
+			if y > 0 {
+				assert.LessOrEqual(t, v.Y, y)
+			} else {
+				assert.GreaterOrEqual(t, v.Y, y)
+			}
+			assert.InDelta(t, y, v.Y, 1)
+			seen[v.Y] = true
+		}
+		assert.Greater(t, len(seen), 90, "it has to be random")
+	}
 }
 
 func TestDet(t *testing.T) {

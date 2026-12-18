@@ -3,6 +3,9 @@ package aws
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -84,7 +87,22 @@ var (
 	dryRun = chaos.Env{Scope: "mario", DryRun: true}
 )
 
+// useAWSConfig replaces the AWS setup of whoever runs the tests.
+func useAWSConfig(t *testing.T, content string) {
+	t.Helper()
+	for _, env := range os.Environ() {
+		if name, _, _ := strings.Cut(env, "="); strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	t.Setenv("AWS_CONFIG_FILE", path)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", path)
+}
+
 func TestNewStage(t *testing.T) {
+	useAWSConfig(t, "")
 	region := map[string]string{"region": "eu-central-1"}
 
 	stage, err := newStage(live, chaos.ProviderConfig{Options: region})
@@ -98,6 +116,10 @@ func TestNewStage(t *testing.T) {
 
 	_, err = newStage(live, chaos.ProviderConfig{})
 	assert.ErrorContains(t, err, "region is missing")
+
+	useAWSConfig(t, "[broken")
+	_, err = newStage(live, chaos.ProviderConfig{Options: region})
+	assert.ErrorContains(t, err, "failed to load config file")
 }
 
 func TestListing_OnlyFindsTaggedResourcesInUse(t *testing.T) {

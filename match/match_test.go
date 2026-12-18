@@ -191,6 +191,21 @@ func TestStatus_FollowsTheHits(t *testing.T) {
 	})
 }
 
+func TestStatus_IsUpToDateAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remaining := 3
+		m := newMatch(t, &fakeChaos{trigger: destroy, status: func() (chaos.Status, error) {
+			return chaos.Status{Players: map[string]chaos.Resources{"left": {Total: 3, Remaining: remaining}}}, nil
+		}})
+
+		remaining = 2
+		missBall(m, sim.Left)
+		m.Close()
+
+		assert.Equal(t, 2, m.Status().Players["left"].Remaining)
+	})
+}
+
 func TestNew_StatusFails(t *testing.T) {
 	_, err := New(sim.New(1), &fakeChaos{status: func() (chaos.Status, error) {
 		return chaos.Status{}, errors.New("no permission")

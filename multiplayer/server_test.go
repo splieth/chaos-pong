@@ -339,11 +339,19 @@ func TestServer_MatchCannotStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
 		working := server.newMatch
-		server.newMatch = func() (*match.Match, error) { return nil, errors.New("no permission") }
+		attempts := 0
+		server.newMatch = func() (*match.Match, error) {
+			attempts++
+			if attempts > 10 {
+				return working() // or the test would never end
+			}
+			return nil, errors.New("no permission")
+		}
 
 		for _, p := range []*peer{register(t, dial), register(t, dial)} {
 			assert.ErrorContains(t, p.broken(), "the match couldn't start")
 		}
+		assert.Equal(t, 1, attempts)
 
 		server.newMatch = working
 		register(t, dial)

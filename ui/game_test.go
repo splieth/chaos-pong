@@ -74,9 +74,9 @@ func TestDraw_WithPanel(t *testing.T) {
 }
 
 // remoteMatch is still waiting for somebody to play with.
-type remoteMatch struct{}
+type remoteMatch struct{ hits []match.Hit }
 
-func (remoteMatch) Step(sim.Input) []match.Hit { return nil }
+func (m remoteMatch) Step(sim.Input) []match.Hit { return m.hits }
 
 func (remoteMatch) View() match.View {
 	return match.View{Status: chaos.Status{Mode: chaos.DryRun}, Notice: "Waiting for another player"}
@@ -97,6 +97,17 @@ func TestUpdate_StopsWhenDone(t *testing.T) {
 	assert.NoError(t, game.Update())
 	cancel()
 	assert.ErrorIs(t, game.Update(), ebiten.Termination)
+}
+
+func TestUpdate_HitsLightUpTheField(t *testing.T) {
+	hit := match.Hit{Player: sim.Right, Result: chaos.Succeeded("i-1", "Terminated instance")}
+	game, err := New(remoteMatch{hits: []match.Hit{hit}})
+	require.NoError(t, err)
+
+	require.NoError(t, game.Update())
+
+	assert.Positive(t, game.flash[sim.Right])
+	assert.Zero(t, game.flash[sim.Left])
 }
 
 func TestFlash(t *testing.T) {
