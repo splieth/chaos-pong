@@ -113,6 +113,46 @@ func TestConn_StaysOpenWhenNobodyTalks(t *testing.T) {
 	})
 }
 
+func TestConn_AnySignOfLifeIsEnough(t *testing.T) {
+	const pause = 10 * time.Second
+	tests := map[string]struct {
+		answersPings bool
+		talk         func(*websocket.Conn) error
+	}{
+		"pongs": {true, func(*websocket.Conn) error { return nil }},
+		"pings": {false, func(ws *websocket.Conn) error {
+			return ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
+		}},
+		"messages": {false, func(ws *websocket.Conn) error {
+			return ws.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`))
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn, other := pair(t)
+				if !tt.answersPings {
+					other.SetPingHandler(func(string) error { return nil })
+				}
+				go func() { _, _, _ = other.ReadMessage() }()
+				broken := make(chan error, 1)
+				go func() {
+					_, err := readAll(conn)
+					broken <- err
+				}()
+
+				for range 10 {
+					time.Sleep(pause)
+					require.NoError(t, tt.talk(other))
+				}
+				synctest.Wait()
+
+				assert.Empty(t, broken, "still connected")
+			})
+		})
+	}
+}
+
 func TestConn_NoticesASilentPeer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		conn, other := pair(t)
@@ -176,6 +216,30 @@ func TestConn_CloseTellsTheReason(t *testing.T) {
 
 		assert.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation), "%v", err)
 		assert.ErrorContains(t, err, "no shoes, no service")
+	})
+}
+
+func TestConn_CloseWaitsForTheLastMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, other := pair(t)
+		received := 0
+		go func() {
+			time.Sleep(time.Second)
+			for {
+				if _, _, err := other.ReadMessage(); err != nil {
+					return
+				}
+				received++
+			}
+		}()
+		for range 3 {
+			conn.Send(protocol.State{})
+		}
+
+		conn.Close("")
+		synctest.Wait()
+
+		assert.Equal(t, 3, received)
 	})
 }
 

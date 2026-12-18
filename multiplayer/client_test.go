@@ -110,6 +110,40 @@ func TestClient_OnlySendsChanges(t *testing.T) {
 	})
 }
 
+func TestClient_ConnectionLost(t *testing.T) {
+	tests := map[string]struct {
+		lose   func(server, client *protocol.Conn)
+		notice string
+	}{
+		"with a reason":    {func(server, _ *protocol.Conn) { server.Close("no cheating") }, "Connection lost: no cheating"},
+		"without a reason": {func(server, _ *protocol.Conn) { server.Close("") }, "Connection lost"},
+		"just gone":        {func(_, client *protocol.Conn) { client.Close("") }, "Connection lost"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				servers := make(chan *protocol.Conn, 1)
+				conn := connect(t, func(conn *protocol.Conn) {
+					conn.Send(protocol.Registered{Side: sim.Left})
+					servers <- conn
+					for {
+						if _, err := conn.Read(); err != nil {
+							return
+						}
+					}
+				})
+				client, err := Join(conn)
+				require.NoError(t, err)
+
+				tt.lose(<-servers, conn)
+				synctest.Wait()
+
+				assert.Equal(t, tt.notice, client.View().Notice)
+			})
+		})
+	}
+}
+
 // --- Two clients and a server ---
 
 // join returns a client the way the real program creates it.
@@ -149,7 +183,7 @@ func TestTwoClients_PlayTheSameMatch(t *testing.T) {
 
 			for _, view := range []match.View{left.View(), right.View()} {
 				assert.Zero(t, view.Field.Left.Y)
-				assert.Positive(t, view.Field.Right.Y)
+				assert.InDelta(t, 300, view.Field.Right.Y, 100, "at most ten ticks late")
 				assert.Equal(t, map[string]chaos.Resources{
 					"left": {Total: 10, Remaining: 10}, "right": {Total: 10, Remaining: 10},
 				}, view.Status.Players)

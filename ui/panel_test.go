@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"testing"
 
 	"github.com/golang/freetype/truetype"
@@ -19,12 +20,17 @@ func TestGauges(t *testing.T) {
 	assert.Equal(t, "RIGHT", separate[1].name)
 	assert.Equal(t, []string{"100%, 10 of 10 remaining"}, separate[0].text)
 
+	assert.Equal(t, red, separate[0].color)
+	assert.Equal(t, green, separate[1].color)
+
 	shared := gauges(mockMatch(t, chaos.Shared).View())
 	require.Len(t, shared, 1, "one stage, one health bar")
 	assert.Equal(t, []string{"100%, 10 of 10 remaining", "Left hit 0, right hit 0"}, shared[0].text)
 
 	unknown := gauges(quietMatch(t).View())
 	assert.Equal(t, []string{"Health unknown, 0 hit"}, unknown[0].text)
+
+	assert.Equal(t, "25%, 1 of 4 remaining", healthText(chaos.Resources{Total: 4, Remaining: 1}))
 }
 
 func TestDescribe(t *testing.T) {
@@ -64,9 +70,11 @@ func TestShorten(t *testing.T) {
 }
 
 func TestHealthColor(t *testing.T) {
-	assert.Equal(t, healthColor(1), healthColor(0.6))
-	assert.NotEqual(t, healthColor(0.6), healthColor(0.4))
-	assert.NotEqual(t, healthColor(0.4), healthColor(0.1))
+	for health, want := range map[float64]color.Color{
+		1: mutedGreen, 0.6: mutedGreen, 0.5: yellow, 0.3: yellow, 0.2: red, 0: red,
+	} {
+		assert.Equal(t, want, healthColor(health), "health %v", health)
+	}
 }
 
 func TestModeColor_UnknownModeLooksLikeLive(t *testing.T) {

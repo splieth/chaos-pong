@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -194,8 +195,20 @@ func TestTrigger_CompletesResult(t *testing.T) {
 		assert.Equal(t, outcome.Success, result.Success)
 		assert.Equal(t, outcome.Message, result.Message)
 		assert.False(t, result.Timestamp.Before(before))
-		assert.GreaterOrEqual(t, result.Duration, time.Duration(0))
 	}
+}
+
+func TestTrigger_MeasuresTheDuration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := engineWith(t, nil, func(context.Context) Result {
+			time.Sleep(3 * time.Second)
+			return Succeeded("i-1", "gone")
+		})
+
+		result := engine.Trigger(context.Background(), Event{ID: "1", Player: "mario"})
+
+		assert.Equal(t, 3*time.Second, result.Duration)
+	})
 }
 
 func TestTrigger_Rejects(t *testing.T) {
@@ -373,6 +386,25 @@ func TestStatus(t *testing.T) {
 			assert.Equal(t, Status{Mode: Simulation, Infrastructure: infrastructure, Players: want}, status)
 		})
 	}
+}
+
+func TestStatus_CountsTheSharedStageOnce(t *testing.T) {
+	calls := 0
+	withProviders(t, map[string]Provider{"mock": {Simulated: true, New: func(Env, ProviderConfig) (Stage, error) {
+		return Stage{Resources: func(context.Context) (Resources, error) {
+			calls++
+			return Resources{Total: 1, Remaining: 1}, nil
+		}}, nil
+	}}})
+	cfg := DefaultConfig()
+	cfg.Infrastructure = Shared
+	engine, err := NewEngine(cfg, "mario", "luigi")
+	require.NoError(t, err)
+
+	_, err = engine.Status(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "cloud APIs are slow")
 }
 
 func TestStatus_ProviderError(t *testing.T) {
