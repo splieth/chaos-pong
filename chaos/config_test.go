@@ -1,6 +1,7 @@
 package chaos
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,6 +23,7 @@ func TestLoadConfig(t *testing.T) {
 mode: dry-run
 infrastructure: shared
 timeout: 3s
+limit: 4
 providers:
   aws:
     enabled: true
@@ -39,6 +41,7 @@ providers:
 		Mode:           DryRun,
 		Infrastructure: Shared,
 		Timeout:        3 * time.Second,
+		Limit:          4,
 		Providers: map[string]ProviderConfig{
 			"aws": {
 				Enabled: true,
@@ -119,11 +122,29 @@ func TestProviderConfig_HasAction(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	withProviders(t, map[string]Provider{
-		"cloud": {Actions: []string{"boom", "bang"}},
-		"mock":  {Simulated: true, Actions: []string{"puff"}},
+		"cloud": fakeProvider{info: Info{
+			Actions:  []string{"boom", "bang"},
+			Options:  []string{"region", "profile"},
+			Required: []string{"region"},
+		}},
+		"mock": fakeProvider{
+			info: Info{Simulated: true, Actions: []string{"puff"}, Options: []string{"size"}},
+			check: func(cfg ProviderConfig) error {
+				if cfg.Options["size"] == "huge" {
+					return errors.New("size is too big")
+				}
+				return nil
+			},
+		},
 	})
+	region := map[string]string{"region": "mars-1"}
 	enabled := func(actions ...string) map[string]ProviderConfig {
-		return map[string]ProviderConfig{"cloud": {Enabled: true, Actions: actions}}
+		return map[string]ProviderConfig{"cloud": {Enabled: true, Actions: actions, Options: region}}
+	}
+	options := func(provider string, enabled bool, options map[string]string) func(*Config) {
+		return func(c *Config) {
+			c.Providers = map[string]ProviderConfig{provider: {Enabled: enabled, Options: options}}
+		}
 	}
 
 	tests := map[string]struct {
@@ -132,10 +153,23 @@ func TestValidate(t *testing.T) {
 	}{
 		"simulation ignores cloud providers": {func(c *Config) { c.Providers = enabled() }, ""},
 		"dry-run":                            {func(c *Config) { c.Mode = DryRun; c.Providers = enabled() }, ""},
-		"live":                               {func(c *Config) { c.Mode, c.AllowLive, c.Providers = Live, true, enabled("boom") }, ""},
+		"live": {func(c *Config) {
+			c.Mode, c.AllowLive, c.Limit, c.Providers = Live, true, 3, enabled("boom")
+		}, ""},
+		"limit":                         {func(c *Config) { c.Limit = 3 }, ""},
+		"disabled provider can be bare": {options("cloud", false, nil), ""},
 
-		"live without flag":        {func(c *Config) { c.Mode, c.Providers = Live, enabled("boom") }, "start with -live"},
-		"live without actions":     {func(c *Config) { c.Mode, c.AllowLive, c.Providers = Live, true, enabled() }, "cloud has to list its actions"},
+		"live without flag": {func(c *Config) { c.Mode, c.Limit, c.Providers = Live, 3, enabled("boom") }, "start with -live"},
+		"live without actions": {func(c *Config) {
+			c.Mode, c.AllowLive, c.Limit, c.Providers = Live, true, 3, enabled()
+		}, "cloud has to list its actions"},
+		"live without limit": {func(c *Config) {
+			c.Mode, c.AllowLive, c.Providers = Live, true, enabled("boom")
+		}, "mode live needs a limit"},
+		"negative limit":           {func(c *Config) { c.Limit = -1 }, "limit must not be negative"},
+		"unknown option":           {options("cloud", false, map[string]string{"regoin": "mars-1"}), `unknown option "regoin" for provider cloud, available: region, profile`},
+		"missing option":           {options("cloud", true, nil), `provider cloud needs the option "region"`},
+		"invalid option":           {options("mock", false, map[string]string{"size": "huge"}), "provider mock: size is too big"},
 		"dry-run without provider": {func(c *Config) { c.Mode = DryRun }, "dry-run needs an enabled cloud provider"},
 		"live with mock only": {func(c *Config) {
 			c.Mode, c.AllowLive = Live, true
@@ -165,7 +199,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestActiveProviders(t *testing.T) {
-	withProviders(t, map[string]Provider{"cloud": {}, "mock": {Simulated: true}})
+	withProviders(t, map[string]Provider{"cloud": fakeProvider{}, "mock": simulated(nil)})
 	on, off := ProviderConfig{Enabled: true}, ProviderConfig{}
 	tests := map[string]struct {
 		mode      Mode

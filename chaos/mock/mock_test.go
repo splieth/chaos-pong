@@ -7,26 +7,36 @@ import (
 	"testing"
 
 	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/chaos/chaostest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 var ctx = context.Background()
 
-func resources(t *testing.T, stage chaos.Stage) chaos.Resources {
+func remaining(t *testing.T, stage chaos.Stage) int {
 	t.Helper()
-	resources, err := stage.Resources(ctx)
+	remaining, err := stage.Remaining(ctx)
 	require.NoError(t, err)
-	return resources
+	return remaining
 }
 
 func newEngine(t *testing.T, infrastructure chaos.Infrastructure) *chaos.Engine {
 	t.Helper()
 	cfg := chaos.DefaultConfig()
 	cfg.Infrastructure = infrastructure
-	engine, err := chaos.NewEngine(cfg, "mario", "luigi")
+	engine, err := chaos.NewEngine(ctx, cfg, "mario", "luigi")
 	require.NoError(t, err)
 	return engine
+}
+
+func TestProvider_KeepsToTheRules(t *testing.T) {
+	chaostest.TestInfo(t, provider{})
+	chaostest.TestStage(t, func(t *testing.T) chaos.Stage {
+		stage, err := provider{}.Open(ctx, chaos.Env{}, chaos.ProviderConfig{})
+		require.NoError(t, err)
+		return stage
+	})
 }
 
 func TestNewStage_Resources(t *testing.T) {
@@ -42,46 +52,48 @@ func TestNewStage_Resources(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			stage, err := newStage(chaos.Env{}, tt.cfg)
+			require.NoError(t, provider{}.Check(tt.cfg))
+			stage, err := provider{}.Open(ctx, chaos.Env{}, tt.cfg)
 			require.NoError(t, err)
-			assert.Len(t, stage.Actions, tt.actions)
-			assert.Equal(t, chaos.Resources{Total: tt.total, Remaining: tt.total}, resources(t, stage))
+			assert.Len(t, stage.Actions(), tt.actions)
+			assert.Equal(t, tt.total, stage.Total())
+			assert.Equal(t, tt.total, remaining(t, stage))
 		})
 	}
 }
 
-func TestNewStage_InvalidOptions(t *testing.T) {
+func TestConfig_InvalidOptions(t *testing.T) {
 	for want, options := range map[string]map[string]string{
-		`unknown option "instance"`:               {"instance": "5"},
-		`instances must be a number from 0`:       {"instances": "many"},
-		`volumes must be a number from 0`:         {"volumes": "-1"},
-		`databases must be a number from 0 to 10`: {"databases": "1001"},
+		`unknown option "instance" for provider mock`: {"instance": "5"},
+		`instances must be a number from 0`:           {"instances": "many"},
+		`volumes must be a number from 0`:             {"volumes": "-1"},
+		`databases must be a number from 0 to 10`:     {"databases": "1001"},
 	} {
-		_, err := newStage(chaos.Env{}, chaos.ProviderConfig{Options: options})
-		assert.ErrorContains(t, err, want)
+		cfg := chaos.DefaultConfig()
+		cfg.Providers = map[string]chaos.ProviderConfig{"mock": {Options: options}}
+		assert.ErrorContains(t, cfg.Validate(), want)
 	}
 }
 
 func TestExecute_DestroysEachResourceOnce(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(kind.action, func(t *testing.T) {
-			stage, err := newStage(chaos.Env{}, chaos.ProviderConfig{Actions: []string{kind.action}})
+			stage, err := provider{}.Open(ctx, chaos.Env{}, chaos.ProviderConfig{Actions: []string{kind.action}})
 			require.NoError(t, err)
-			action := stage.Actions[0]
-			assert.Equal(t, kind.action, action.Name())
+			assert.Equal(t, []string{kind.action}, stage.Actions())
 
 			seen := map[string]bool{}
 			for left := kind.fallback - 1; left >= 0; left-- {
-				result := action.Execute(ctx)
+				result := stage.Execute(ctx, kind.action)
 				assert.True(t, result.Success)
 				assert.Equal(t, kind.done, result.Message)
 				assert.Regexp(t, "^"+kind.idPrefix+"0[0-9a-f]{16}$", result.Target)
 				assert.False(t, seen[result.Target])
 				seen[result.Target] = true
-				assert.Equal(t, left, resources(t, stage).Remaining)
+				assert.Equal(t, left, remaining(t, stage))
 			}
 
-			assert.Equal(t, chaos.Failed("", "no "+kind.option+" left"), action.Execute(ctx))
+			assert.Equal(t, chaos.Failed("", "no "+kind.option+" left"), stage.Execute(ctx, kind.action))
 		})
 	}
 }

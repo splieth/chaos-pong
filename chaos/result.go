@@ -3,19 +3,10 @@
 // one of them messes up and shows the Status.
 package chaos
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
-// Action is a single kind of chaos, such as terminating an instance.
-// Execute fills in Target, Success and Message. The Engine sets the rest.
-type Action interface {
-	Name() string
-	Execute(ctx context.Context) Result
-}
-
-// Result describes what an action did.
+// Result describes what an action did. A Stage fills in Target, Success and
+// Message. The Engine sets the rest.
 type Result struct {
 	Provider  string
 	Action    string

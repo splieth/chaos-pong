@@ -10,7 +10,7 @@ Chaos engineering is the practice of deliberately introducing failures into syst
 
 But chaos engineering can feel abstract and low-stakes when it's just a cron job running in the background. Chaos Pong makes it personal. Every missed ball destroys something, and your Pong skills decide whether your infrastructure survives.
 
-By default that infrastructure is made up, so you can play without a cloud account. If you are brave enough, point it at AWS.
+By default that infrastructure is made up, so you can play without a cloud account. If you are brave enough, point it at AWS or GCP.
 
 ## What Works
 
@@ -18,18 +18,21 @@ By default that infrastructure is made up, so you can play without a cloud accou
 - Every missed ball triggers a random chaos action in the background
 - A made-up infrastructure to destroy, separate for each player or shared
 - A panel with the health of the infrastructure and the latest hits
-- Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real. This is experimental, see [AWS](#aws).
+- Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real
+- Deleting Compute Engine instances on GCP, as a dry run or for real
+
+Nobody has pointed the cloud providers at a real account yet, see [Cloud Providers](#cloud-providers).
 
 ## What Is Planned
 
-- GCP, and an AWS provider you can rely on ([#44](https://github.com/splieth/chaos-pong/issues/44))
 - Losing the match when your infrastructure is gone ([#47](https://github.com/splieth/chaos-pong/issues/47))
 - Power-ups, sounds and more, see the [milestones](https://github.com/splieth/chaos-pong/milestones)
 
 ## Prerequisites
 
-- Go 1.25+
-- AWS credentials, only for `dry-run` and `live`
+- Go 1.26+
+- AWS or GCP credentials, only for `dry-run` and `live`
+- Docker, only for `make test-moto`
 
 ## Getting Started
 
@@ -39,6 +42,9 @@ make run
 
 # Run tests
 make test
+
+# Test the AWS provider against a simulated AWS
+make test-moto
 ```
 
 ## Controls
@@ -82,27 +88,28 @@ make run ARGS="-config my-chaos.yaml"
 | `mode` | `simulation`, `dry-run`, `live` | `simulation` |
 | `infrastructure` | `separate` (each player has their own resources), `shared` (both hit the same ones) | `separate` |
 | `timeout` | Maximum time for one action, for example `10s` | `10s` |
+| `limit` | Maximum number of resources a match destroys, `0` for no limit | `0` |
 | `providers` | Providers with their options and actions | `mock` |
 
-[`chaos.yaml`](chaos.yaml) has an example for every provider. The game checks the config on startup and won't start if something is wrong with it.
+[`chaos.yaml`](chaos.yaml) has an example for every provider. The game checks the config on startup and won't start if something is wrong with it. That includes options it doesn't know, so a typo can't go unnoticed.
 
 ### Modes
 
 | Mode | Providers | What happens |
 |---|---|---|
 | `simulation` | simulated only | Never calls a cloud API |
-| `dry-run` | AWS | Asks the cloud whether the action would work, destroys nothing |
-| `live` | AWS | Destroys real resources |
+| `dry-run` | AWS, GCP | Asks the cloud whether the action would work, destroys nothing |
+| `live` | AWS, GCP | Destroys real resources |
 
 The active mode is shown at the top of the chaos panel next to the field.
-
-GCP is only a placeholder. You can enable it, but every action fails.
 
 ### What Happens on a Miss
 
 Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
 
-The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. Without the mock provider, the health is unknown.
+The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. The health is the share of resources that are left from the start of the match.
+
+With a `limit`, the match stops destroying things once it has hit that many resources. Later misses are logged as failed. A failed action counts too if it got as far as picking a resource, because after a timeout nobody knows whether that resource survived.
 
 Everything also goes to the terminal:
 
@@ -125,26 +132,85 @@ The `mock` provider makes up its own infrastructure, so you can play without a c
 
 With `infrastructure: separate` every player gets this many, with `shared` they split them. Whatever is gone stays gone until the next match.
 
+### Cloud Providers
+
+The cloud providers have passed their tests against a simulated AWS ([moto](https://github.com/getmoto/moto)) and a fake of the GCP API. Nobody has tried them against a real account yet, so start with `dry-run`.
+
+They only touch resources that you have tagged for it. On GCP the tags are labels.
+
+| Tag | Value | |
+|---|---|---|
+| `chaos-engine` | `true` | Makes a resource fair game |
+| `chaos-engine-player` | `left` or `right` | Says whose it is with `infrastructure: separate` |
+
+With `infrastructure: shared`, everything tagged `chaos-engine=true` is on the stage and the player tag is ignored. So the same resources work for both settings.
+
+On startup, and again for every multiplayer match, the game looks up the tagged resources. It won't start if the credentials don't work or a player has nothing to lose. What it finds there is 100% health.
+
 ### AWS
+
+| Option | |
+|---|---|
+| `region` | Required |
+| `profile` | A profile from your AWS config. It has to exist. Without it, the SDK looks for credentials in the usual places, like the environment. |
 
 | Action | What it does |
 |---|---|
 | `ec2-instance-terminate` | Terminates a running instance |
-| `ebs-destroy` | Detaches a volume by force and deletes it |
+| `ebs-destroy` | Detaches a volume by force, waits for it and deletes it |
 
-The provider has only been tried against a simulated AWS, never against a real account. Known problems ([#44](https://github.com/splieth/chaos-pong/issues/44)):
+- EBS volumes need the tags themselves. Tagging the instance is not enough.
+- Terminating a tagged instance still deletes volumes that are set to "delete on termination", tagged or not.
+- A detach can take longer than the default `timeout` of 10 seconds. Give `ebs-destroy` a minute. If it runs out of time, the volume stays on the stage and a later miss finishes the job.
+- AWS won't detach the root volume of a running instance, so tag data volumes.
 
-- `ebs-destroy` doesn't wait until the volume is detached. Deleting it can fail, which leaves you with a detached volume.
-- It can't count its resources, so the panel shows no health.
-- Nothing limits how much a match can destroy. Every miss costs another resource until no tagged ones are left.
+The credentials need these permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DetachVolume"],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ec2:TerminateInstances", "ec2:DeleteVolume"],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:ResourceTag/chaos-engine": "true"}}
+    }
+  ]
+}
+```
+
+The condition keeps the credentials away from untagged resources, whatever the game does. `ec2:DetachVolume` has none because AWS also checks it against the instance, which may be untagged.
+
+A dry run sends the same requests with the `DryRun` flag. AWS then checks the permissions and changes nothing.
+
+### GCP
+
+| Option | |
+|---|---|
+| `project` | Required |
+| `zone` | Required, for example `europe-west1-b` |
+
+| Action | What it does |
+|---|---|
+| `instance-terminate` | Deletes a running instance |
+
+The provider uses [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), so `gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS` will do. They need the permissions `compute.instances.list` and `compute.instances.delete`.
+
+GCP has no dry run. In `dry-run` mode the provider picks an instance and asks GCP whether the credentials may delete it.
 
 ### Safety
 
 Live mode deletes things for good. Use an account where that is fine.
 
-- `mode: live` only works together with the `-live` flag, and every enabled provider has to list its actions.
-- AWS actions only touch resources with the tag `chaos-engine`. Its value is the player, so `left` or `right`, for separate infrastructure and `shared` for a shared stage.
-- EBS volumes need the tag themselves. Tagging the instance is not enough. Terminating a tagged instance still deletes volumes that are set to "delete on termination", tagged or not.
+- `mode: live` only works together with the `-live` flag. Every enabled provider has to list its actions, and the config needs a `limit`.
+- Cloud providers only touch resources tagged `chaos-engine=true`, see [Cloud Providers](#cloud-providers).
+- Give the credentials no more than the permissions listed above.
 - Try `dry-run` with the same config first.
 
 ### Using the Engine in Another Game
@@ -152,7 +218,8 @@ Live mode deletes things for good. Use an account where that is fine.
 The `chaos` package doesn't know anything about Pong. Create an engine with the names of your players, as many as you like, and send it an event when one of them messes up:
 
 ```go
-engine, err := chaos.NewEngine(cfg, "mario", "luigi", "peach")
+engine, err := chaos.NewEngine(ctx, cfg, "mario", "luigi", "peach")
+defer engine.Close()
 
 result := engine.Trigger(ctx, chaos.Event{ID: "banana-17", Player: "luigi"})
 status, err := engine.Status(ctx)
@@ -162,20 +229,35 @@ Every event needs its own ID. If you send the same one twice, you get the first 
 
 ### Adding a Provider
 
-Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `chaos/providers`. A `chaos.Provider` lists its action names, says whether it is simulated, and has a `New` function that returns a `chaos.Stage` with the actions:
+A provider implements two interfaces from the `chaos` package:
 
 ```go
-type Action interface {
-    Name() string
-    Execute(ctx context.Context) Result
+type Provider interface {
+    Info() Info
+    Check(cfg ProviderConfig) error
+    Open(ctx context.Context, env Env, cfg ProviderConfig) (Stage, error)
+}
+
+type Stage interface {
+    Actions() []string
+    Execute(ctx context.Context, action string) Result
+    Total() int
+    Remaining(ctx context.Context) (int, error)
+    Close() error
 }
 ```
 
-`New` gets the provider's config and a `chaos.Env`. `Env.Scope` names the infrastructure the actions may hit: the name of a player, or `shared`. With `Env.DryRun` set, they must not change anything.
+`Info` lists the actions and options of the provider and says whether it is simulated. The engine uses it to check the config. `Check` is for what the names alone can't tell, like an option that has to be a number.
+
+`Open` gets the provider's config and a `chaos.Env`, once for every player or once for the shared stage. `Env.Player` names the player whose infrastructure the stage may hit. It is empty on a shared stage. `Env.Tags()` returns the tags a resource needs for that. With `Env.DryRun` set, the stage must not change anything.
 
 `Execute` returns a target, a success flag and a message. The engine adds the provider, action name, duration and timestamp. Leave the target empty only if nothing was touched, because the engine then tries another action. Return errors as a failed result so a broken action can't end the game.
 
-A stage can also count its resources. The engine uses that for the health of each player.
+`Total` is the number of resources at the start of the match and `Remaining` counts what is left. The engine uses both for the health of each player. It calls `Close` when the match is over.
+
+Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `chaos/providers`. Apart from the stage, a provider only takes and returns plain data, so it can move out of this repo and run as a plugin one day.
+
+The package `chaos/chaostest` has the tests every provider has to pass. A cloud provider runs them against a fake of its API.
 
 ## License
 

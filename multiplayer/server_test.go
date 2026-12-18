@@ -374,6 +374,8 @@ func (stubbornChaos) Status(context.Context) (chaos.Status, error) {
 	return chaos.Status{Mode: chaos.Live}, nil
 }
 
+func (stubbornChaos) Close() error { return nil }
+
 func TestServer_NextMatchWaitsForTheChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)

@@ -22,6 +22,12 @@ type fakeChaos struct {
 
 	mu     sync.Mutex
 	events []chaos.Event
+	closed int
+}
+
+func (f *fakeChaos) Close() error {
+	f.closed++
+	return errors.New("the match doesn't care")
 }
 
 func (f *fakeChaos) Trigger(ctx context.Context, event chaos.Event) chaos.Result {
@@ -207,10 +213,14 @@ func TestStatus_IsUpToDateAfterClose(t *testing.T) {
 }
 
 func TestNew_StatusFails(t *testing.T) {
-	_, err := New(sim.New(1), &fakeChaos{status: func() (chaos.Status, error) {
+	engine := &fakeChaos{status: func() (chaos.Status, error) {
 		return chaos.Status{}, errors.New("no permission")
-	}})
+	}}
+
+	_, err := New(sim.New(1), engine)
+
 	assert.ErrorContains(t, err, "no permission")
+	assert.Equal(t, 1, engine.closed)
 }
 
 func TestHits_StartEmptyForEveryMatch(t *testing.T) {
@@ -248,6 +258,7 @@ func TestClose(t *testing.T) {
 		assert.Empty(t, m.Close())
 		assert.Empty(t, missBall(m, sim.Left))
 		assert.Len(t, engine.events, 2)
+		assert.Equal(t, 1, engine.closed)
 	})
 }
 
@@ -262,7 +273,7 @@ func TestMatch_WithoutChaos(t *testing.T) {
 func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 	cfg := chaos.DefaultConfig()
 	cfg.Infrastructure = chaos.Shared
-	engine, err := chaos.NewEngine(cfg, string(sim.Left), string(sim.Right))
+	engine, err := chaos.NewEngine(context.Background(), cfg, string(sim.Left), string(sim.Right))
 	require.NoError(t, err)
 	before, err := engine.Status(context.Background())
 	require.NoError(t, err)
@@ -278,11 +289,8 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 		}
 
 		assert.Equal(t, total, m.View().Damage(sim.Left)+m.View().Damage(sim.Right))
+		assert.Zero(t, m.Status().Players[string(sim.Left)].Remaining)
 	})
-
-	after, err := engine.Status(context.Background())
-	require.NoError(t, err)
-	assert.Zero(t, after.Players[string(sim.Left)].Remaining)
 }
 
 func TestHit_String(t *testing.T) {

@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// sharedScope is the scope of all players on shared infrastructure.
-const sharedScope = "shared"
-
 // Event asks for chaos. Games send one whenever a player messes up.
 type Event struct {
 	// ID has to be unique within a match. The engine runs each ID only once.
@@ -34,21 +31,25 @@ type Engine struct {
 	mode           Mode
 	infrastructure Infrastructure
 	timeout        time.Duration
+	limit          int // 0 means none
 	players        map[string]*scope
 
-	mu   sync.Mutex
-	runs map[string]*run // by event ID
+	mu     sync.Mutex
+	runs   map[string]*run // by event ID
+	used   int             // of the limit
+	scopes []*scope        // each one once, nil after Close
 }
 
 // scope is the infrastructure of one player, or of all of them if shared.
 type scope struct {
-	actions []providerAction
+	actions []stageAction
 	stages  []Stage
 }
 
-type providerAction struct {
+type stageAction struct {
 	provider string
-	action   Action
+	stage    Stage
+	name     string
 }
 
 // run is an event that is being handled. result is set once done is closed.
@@ -57,9 +58,11 @@ type run struct {
 	result Result
 }
 
-// NewEngine validates cfg and prepares a match. The game picks the player
-// names, they also decide which resources belong to whom.
-func NewEngine(cfg *Config, players ...string) (*Engine, error) {
+// NewEngine validates cfg and prepares a match. Cloud providers look up their
+// resources here, so wrong credentials and missing tags show up before the
+// first miss. The game picks the player names, they also decide which
+// resources belong to whom. Close the engine after the match.
+func NewEngine(ctx context.Context, cfg *Config, players ...string) (*Engine, error) {
 	if err := errors.Join(cfg.Validate(), validatePlayers(players)); err != nil {
 		return nil, err
 	}
@@ -68,11 +71,12 @@ func NewEngine(cfg *Config, players ...string) (*Engine, error) {
 		mode:           cfg.Mode,
 		infrastructure: cfg.Infrastructure,
 		timeout:        cfg.Timeout,
+		limit:          cfg.Limit,
 		players:        map[string]*scope{},
 		runs:           map[string]*run{},
 	}
 	if cfg.Infrastructure == Shared {
-		shared, err := newScope(sharedScope, cfg)
+		shared, err := engine.open(ctx, "", cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -82,13 +86,39 @@ func NewEngine(cfg *Config, players ...string) (*Engine, error) {
 		return engine, nil
 	}
 	for _, player := range players {
-		own, err := newScope(player, cfg)
+		own, err := engine.open(ctx, player, cfg)
 		if err != nil {
 			return nil, err
 		}
 		engine.players[player] = own
 	}
 	return engine, nil
+}
+
+// open adds the scope of a player to the engine. If that fails, it closes
+// the ones that are already there.
+func (e *Engine) open(ctx context.Context, player string, cfg *Config) (*scope, error) {
+	scope, err := openScope(ctx, player, cfg)
+	if err != nil {
+		_ = e.Close()
+		return nil, err
+	}
+	e.scopes = append(e.scopes, scope)
+	return scope, nil
+}
+
+// Close ends the match for all stages. The engine is of no use afterwards.
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	scopes := e.scopes
+	e.scopes = nil
+	e.mu.Unlock()
+
+	var errs []error
+	for _, scope := range scopes {
+		errs = append(errs, scope.close())
+	}
+	return errors.Join(errs...)
 }
 
 func validatePlayers(players []string) error {
@@ -100,8 +130,6 @@ func validatePlayers(players []string) error {
 		switch {
 		case player == "":
 			return errors.New("player names must not be empty")
-		case player == sharedScope:
-			return fmt.Errorf("player name %q is reserved for shared infrastructure", player)
 		case seen[player]:
 			return fmt.Errorf("player name %q is taken", player)
 		}
@@ -110,21 +138,48 @@ func validatePlayers(players []string) error {
 	return nil
 }
 
-func newScope(name string, cfg *Config) (*scope, error) {
-	result := &scope{}
-	env := Env{Scope: name, DryRun: cfg.Mode == DryRun}
+// openScope opens the stages of one player, or of all of them without a
+// name. If one of them fails, it closes the others again.
+func openScope(ctx context.Context, player string, cfg *Config) (_ *scope, err error) {
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
 
-	for _, providerName := range cfg.activeProviders() {
-		stage, err := providers[providerName].New(env, cfg.Providers[providerName])
+	opened := &scope{}
+	defer func() {
 		if err != nil {
-			return nil, fmt.Errorf("creating chaos provider %s: %w", providerName, err)
+			_ = opened.close()
 		}
-		result.stages = append(result.stages, stage)
-		for _, action := range stage.Actions {
-			result.actions = append(result.actions, providerAction{provider: providerName, action: action})
+	}()
+	env := Env{Player: player, DryRun: cfg.Mode == DryRun}
+	owner := player
+	if owner == "" {
+		owner = "the shared stage"
+	}
+
+	for _, name := range cfg.activeProviders() {
+		provider := providers[name]
+		stage, err := provider.Open(ctx, env, cfg.Providers[name])
+		if err != nil {
+			return nil, fmt.Errorf("chaos provider %s for %s: %w", name, owner, err)
+		}
+		opened.stages = append(opened.stages, stage)
+		if !provider.Info().Simulated && stage.Total() == 0 {
+			return nil, fmt.Errorf("chaos provider %s has nothing to destroy for %s, it looks for resources tagged %s",
+				name, owner, env.Selector())
+		}
+		for _, action := range stage.Actions() {
+			opened.actions = append(opened.actions, stageAction{provider: name, stage: stage, name: action})
 		}
 	}
-	return result, nil
+	return opened, nil
+}
+
+func (s *scope) close() error {
+	var errs []error
+	for _, stage := range s.stages {
+		errs = append(errs, stage.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // Trigger runs a random action against the player's infrastructure. If that
@@ -134,6 +189,9 @@ func newScope(name string, cfg *Config) (*scope, error) {
 // Sending the same event again is safe: it returns the first result, even if
 // that was a failure. After a timeout nobody knows whether the resource
 // survived, so another try could destroy a second one.
+//
+// For the same reason every action that got as far as picking a target counts
+// towards the limit of the match. Once that is used up, events are rejected.
 func (e *Engine) Trigger(ctx context.Context, event Event) Result {
 	scope, ok := e.players[event.Player]
 	if !ok {
@@ -164,8 +222,31 @@ func (e *Engine) Trigger(ctx context.Context, event Event) Result {
 	}
 
 	defer close(current.done)
-	current.result = e.runRandom(ctx, scope)
+	current.result = e.runWithinLimit(ctx, scope)
 	return current.result
+}
+
+func (e *Engine) runWithinLimit(ctx context.Context, scope *scope) Result {
+	if !e.spend(1) {
+		return rejected(fmt.Sprintf("the match has reached its limit of %d resources", e.limit))
+	}
+	result := e.runRandom(ctx, scope)
+	if result.Target == "" {
+		e.spend(-1) // nothing was touched
+	}
+	return result
+}
+
+// spend takes n from the limit, or gives it back if n is negative. It reports
+// whether there was enough left.
+func (e *Engine) spend(n int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.limit > 0 && e.used+n > e.limit {
+		return false
+	}
+	e.used += n
+	return true
 }
 
 // Status reports the mode and what is left of everybody's resources.
@@ -196,15 +277,13 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 func (s *scope) resources(ctx context.Context) (Resources, error) {
 	var sum Resources
 	for _, stage := range s.stages {
-		if stage.Resources == nil {
-			continue
-		}
-		resources, err := stage.Resources(ctx)
+		remaining, err := stage.Remaining(ctx)
 		if err != nil {
 			return Resources{}, err
 		}
-		sum.Total += resources.Total
-		sum.Remaining += resources.Remaining
+		sum.Total += stage.Total()
+		// Somebody may have added resources during the match.
+		sum.Remaining += min(remaining, stage.Total())
 	}
 	return sum, nil
 }
@@ -225,11 +304,11 @@ func (e *Engine) runRandom(ctx context.Context, scope *scope) Result {
 	return result
 }
 
-func (p providerAction) execute(ctx context.Context) Result {
+func (a stageAction) execute(ctx context.Context) Result {
 	start := time.Now()
-	result := p.action.Execute(ctx)
-	result.Provider = p.provider
-	result.Action = p.action.Name()
+	result := a.stage.Execute(ctx, a.name)
+	result.Provider = a.provider
+	result.Action = a.name
 	result.Timestamp = start
 	result.Duration = time.Since(start)
 	return result

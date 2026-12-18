@@ -7,8 +7,13 @@ mode: simulation
 # shared:   both players hit the same ones
 infrastructure: separate
 
-# Maximum time for a single action
+# Maximum time for a single action. Deleting an EBS volume has to wait for
+# the detach, give it a minute.
 timeout: 10s
+
+# Maximum number of resources a match destroys. 0 means no limit, live mode
+# insists on one.
+limit: 0
 
 # An empty or missing actions list means all actions. Live mode insists on
 # an explicit list.
@@ -22,9 +27,13 @@ providers:
       - instance-terminate
       - volume-destroy
       - database-drop
+  # Cloud providers only touch resources tagged chaos-engine=true. With
+  # separate infrastructure they also need chaos-engine-player=left or right.
   aws:
     enabled: false
     region: "eu-central-1"
+    # Has to exist in your AWS config. Leave it out to use the credentials
+    # from the environment.
     profile: "default"
     actions:
       - ec2-instance-terminate
