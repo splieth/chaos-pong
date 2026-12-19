@@ -2,7 +2,10 @@ BINARY_NAME  := chaos-pong
 CLIENT_DIR   := client
 SERVER_DIR   := server
 
-.PHONY: all build test run client server fmt vet clean help
+MOTO_IMAGE   := motoserver/moto:5.2.7
+MOTO_PORT    := 5055
+
+.PHONY: all build test test-moto run client server fmt vet clean help
 
 all: test build ## Run tests and build
 
@@ -40,6 +43,12 @@ test: ## Run all tests
 
 test-v: ## Run all tests (verbose)
 	@go test -v ./...
+
+test-moto: ## Test the AWS provider against a simulated AWS, needs Docker
+	@docker run -d --rm --name chaos-pong-moto -p 127.0.0.1:$(MOTO_PORT):5000 $(MOTO_IMAGE) > /dev/null
+	@until curl -s -o /dev/null http://127.0.0.1:$(MOTO_PORT)/moto-api/; do sleep 0.2; done
+	@MOTO_URL=http://127.0.0.1:$(MOTO_PORT) go test -count=1 -run Moto -v ./chaos/aws; \
+		status=$$?; docker stop chaos-pong-moto > /dev/null; exit $$status
 
 test-cover: ## Run tests with coverage report
 	@go test -coverprofile=coverage.out ./...

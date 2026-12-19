@@ -4,6 +4,7 @@ package mock
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"slices"
@@ -32,60 +33,82 @@ var kinds = []kind{
 const maxResources = 1000
 
 func init() {
-	var actions []string
-	for _, kind := range kinds {
-		actions = append(actions, kind.action)
-	}
-	chaos.RegisterProvider("mock", chaos.Provider{
-		Simulated: true,
-		Actions:   actions,
-		New:       newStage,
-	})
+	chaos.RegisterProvider("mock", provider{})
 }
 
-// newStage makes up fresh resources, so every match starts with all of them.
-// It skips resources that no configured action can destroy, or the health
-// would never reach zero.
-func newStage(_ chaos.Env, cfg chaos.ProviderConfig) (chaos.Stage, error) {
-	if err := checkOptions(cfg.Options); err != nil {
-		return chaos.Stage{}, err
-	}
+type provider struct{}
 
-	var stage chaos.Stage
-	var pools []*pool
-	total := 0
+func (provider) Info() chaos.Info {
+	info := chaos.Info{Simulated: true}
+	for _, kind := range kinds {
+		info.Actions = append(info.Actions, kind.action)
+		info.Options = append(info.Options, kind.option)
+	}
+	return info
+}
+
+func (provider) Check(cfg chaos.ProviderConfig) error {
+	var errs []error
+	for _, kind := range kinds {
+		_, err := kind.count(cfg.Options)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// Open makes up fresh resources, so every match starts with all of them. It
+// skips resources that no configured action can destroy, or the health would
+// never reach zero.
+func (provider) Open(_ context.Context, _ chaos.Env, cfg chaos.ProviderConfig) (chaos.Stage, error) {
+	opened := &stage{}
 	for _, kind := range kinds {
 		if !cfg.HasAction(kind.action) {
 			continue
 		}
 		count, err := kind.count(cfg.Options)
 		if err != nil {
-			return chaos.Stage{}, err
+			return nil, err
 		}
-		pool := newPool(kind, count)
-		pools = append(pools, pool)
-		stage.Actions = append(stage.Actions, pool)
-		total += count
+		opened.pools = append(opened.pools, newPool(kind, count))
+		opened.total += count
 	}
-
-	stage.Resources = func(context.Context) (chaos.Resources, error) {
-		resources := chaos.Resources{Total: total}
-		for _, pool := range pools {
-			resources.Remaining += pool.remaining()
-		}
-		return resources, nil
-	}
-	return stage, nil
+	return opened, nil
 }
 
-func checkOptions(options map[string]string) error {
-	for name := range options {
-		if !slices.ContainsFunc(kinds, func(k kind) bool { return k.option == name }) {
-			return fmt.Errorf("unknown option %q", name)
+// stage has one pool of resources for each of its actions.
+type stage struct {
+	pools []*pool
+	total int
+}
+
+func (s *stage) Actions() []string {
+	var actions []string
+	for _, pool := range s.pools {
+		actions = append(actions, pool.kind.action)
+	}
+	return actions
+}
+
+func (s *stage) Execute(_ context.Context, action string) chaos.Result {
+	for _, pool := range s.pools {
+		if pool.kind.action == action {
+			return pool.destroy()
 		}
 	}
-	return nil
+	return chaos.Failed("", "unknown action "+action)
 }
+
+func (s *stage) Total() int { return s.total }
+
+func (s *stage) Remaining(context.Context) (int, error) {
+	remaining := 0
+	for _, pool := range s.pools {
+		remaining += pool.remaining()
+	}
+	return remaining, nil
+}
+
+func (s *stage) Close() error { return nil }
 
 func (k kind) count(options map[string]string) (int, error) {
 	value, ok := options[k.option]
@@ -99,8 +122,7 @@ func (k kind) count(options map[string]string) (int, error) {
 	return count, nil
 }
 
-// pool holds the surviving resources of one kind. It is also the action that
-// destroys them.
+// pool holds the surviving resources of one kind.
 type pool struct {
 	kind kind
 
@@ -116,9 +138,8 @@ func newPool(kind kind, count int) *pool {
 	return p
 }
 
-func (p *pool) Name() string { return p.kind.action }
-
-func (p *pool) Execute(context.Context) chaos.Result {
+// destroy takes a random resource out of the pool.
+func (p *pool) destroy() chaos.Result {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 

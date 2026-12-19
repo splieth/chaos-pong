@@ -38,10 +38,13 @@ const (
 )
 
 type Config struct {
-	Mode           Mode                      `yaml:"mode"`
-	Infrastructure Infrastructure            `yaml:"infrastructure"`
-	Timeout        time.Duration             `yaml:"timeout"` // per action
-	Providers      map[string]ProviderConfig `yaml:"providers"`
+	Mode           Mode           `yaml:"mode"`
+	Infrastructure Infrastructure `yaml:"infrastructure"`
+	Timeout        time.Duration  `yaml:"timeout"` // per action
+	// Limit is the number of resources a match may destroy. 0 means all of
+	// them.
+	Limit     int                       `yaml:"limit"`
+	Providers map[string]ProviderConfig `yaml:"providers"`
 
 	// AllowLive has to be set in addition to Mode. It can't come from the
 	// file, so a config alone never destroys anything.
@@ -94,8 +97,9 @@ func LoadConfig(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// Validate reports everything that is wrong with the config at once.
-// Disabled providers are checked too.
+// Validate reports everything that is wrong with the config at once, without
+// touching the network. Disabled providers are checked too, but they may
+// leave out required options.
 func (c *Config) Validate() error {
 	var errs []error
 	fail := func(format string, args ...any) {
@@ -117,6 +121,12 @@ func (c *Config) Validate() error {
 	if c.Timeout <= 0 {
 		fail("timeout must be positive, got %s", c.Timeout)
 	}
+	switch {
+	case c.Limit < 0:
+		fail("limit must not be negative, got %d", c.Limit)
+	case c.Limit == 0 && c.Mode == Live:
+		fail("mode live needs a limit, the number of resources a match may destroy")
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
 		provider, ok := providers[name]
@@ -124,10 +134,24 @@ func (c *Config) Validate() error {
 			fail("unknown provider %q, available: %s", name, strings.Join(slices.Sorted(maps.Keys(providers)), ", "))
 			continue
 		}
-		for _, action := range c.Providers[name].Actions {
-			if !slices.Contains(provider.Actions, action) {
-				fail("unknown action %q for provider %s, available: %s", action, name, strings.Join(provider.Actions, ", "))
+		cfg, info := c.Providers[name], provider.Info()
+		for _, action := range cfg.Actions {
+			if !slices.Contains(info.Actions, action) {
+				fail("unknown action %q for provider %s, available: %s", action, name, strings.Join(info.Actions, ", "))
 			}
+		}
+		for _, option := range slices.Sorted(maps.Keys(cfg.Options)) {
+			if !slices.Contains(info.Options, option) {
+				fail("unknown option %q for provider %s, available: %s", option, name, strings.Join(info.Options, ", "))
+			}
+		}
+		for _, option := range info.Required {
+			if cfg.Enabled && cfg.Options[option] == "" {
+				fail("provider %s needs the option %q", name, option)
+			}
+		}
+		if err := provider.Check(cfg); err != nil {
+			fail("provider %s: %w", name, err)
 		}
 	}
 
@@ -149,10 +173,10 @@ func (c *Config) Validate() error {
 func (c *Config) activeProviders() []string {
 	var active []string
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
-		provider := providers[name]
+		simulated := providers[name].Info().Simulated
 		cfg, mentioned := c.Providers[name]
-		enabled := cfg.Enabled || (provider.Simulated && !mentioned)
-		if enabled && provider.Simulated == (c.Mode == Simulation) {
+		enabled := cfg.Enabled || (simulated && !mentioned)
+		if enabled && simulated == (c.Mode == Simulation) {
 			active = append(active, name)
 		}
 	}

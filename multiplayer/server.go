@@ -48,19 +48,21 @@ type player struct {
 	move sim.Move // guarded by Server.mu
 }
 
-// NewServer checks the config. The server runs until ctx is done. tickRate is
-// how often it updates the players per second, the speed of the game stays the
-// same.
+// NewServer checks the config and whether the chaos can reach its resources.
+// The server runs until ctx is done. tickRate is how often it updates the
+// players per second, the speed of the game stays the same.
 func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int) (*Server, error) {
 	if tickRate <= 0 || sim.TicksPerSecond%tickRate != 0 {
 		return nil, fmt.Errorf("tick rate %d has to divide %d", tickRate, sim.TicksPerSecond)
 	}
 	newEngine := func() (*chaos.Engine, error) {
-		return chaos.NewEngine(cfg, string(sim.Left), string(sim.Right))
+		return chaos.NewEngine(ctx, cfg, string(sim.Left), string(sim.Right))
 	}
-	if _, err := newEngine(); err != nil {
-		return nil, fmt.Errorf("invalid chaos config:\n%w", err)
+	engine, err := newEngine()
+	if err != nil {
+		return nil, fmt.Errorf("the chaos can't start:\n%w", err)
 	}
+	_ = engine.Close() // every match gets its own
 	return &Server{
 		ctx:      ctx,
 		cfg:      cfg,

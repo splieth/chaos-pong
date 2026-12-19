@@ -26,9 +26,12 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg.AllowLive = *live
-	engine, err := chaos.NewEngine(cfg, string(sim.Left), string(sim.Right))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the game right away
+	engine, err := chaos.NewEngine(ctx, cfg, string(sim.Left), string(sim.Right))
 	if err != nil {
-		log.Fatalf("invalid chaos config:\n%v", err)
+		log.Fatalf("the chaos can't start:\n%v", err)
 	}
 	pong, err := match.New(sim.New(rand.Uint64()), engine)
 	if err != nil {
@@ -39,8 +42,6 @@ func main() {
 		log.Fatal(err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the game right away
 	err = game.Run(ctx)
 	for _, hit := range pong.Close() {
 		log.Println(hit)

@@ -19,6 +19,7 @@ const queueSize = 16
 type Chaos interface {
 	Trigger(ctx context.Context, event chaos.Event) chaos.Result
 	Status(ctx context.Context) (chaos.Status, error)
+	Close() error
 }
 
 // Hit is what a missed ball did to the infrastructure.
@@ -75,6 +76,7 @@ type Match struct {
 	destroyed map[resource]bool
 	misses    int
 
+	engine  Chaos
 	queue   chan miss // nil without chaos
 	reports chan report
 	cancel  context.CancelFunc
@@ -96,7 +98,8 @@ type resource struct {
 }
 
 // New starts the chaos worker, Close stops it. Without engine, misses have no
-// consequences. Every match needs a new game and a new engine.
+// consequences. Every match needs a new game and a new engine. The match
+// closes the engine when it is over, or right away if it can't start.
 func New(game *sim.Game, engine Chaos) (*Match, error) {
 	m := &Match{
 		Game:      game,
@@ -110,8 +113,10 @@ func New(game *sim.Game, engine Chaos) (*Match, error) {
 	status, err := engine.Status(ctx)
 	if err != nil {
 		cancel()
+		_ = engine.Close()
 		return nil, err
 	}
+	m.engine = engine
 	m.status = status
 	m.cancel = cancel
 	m.queue = make(chan miss, queueSize)
@@ -181,8 +186,9 @@ func (m *Match) View() View {
 	return View{Field: m.Game.View(), Status: m.status, Hits: m.hits}
 }
 
-// Close cancels the remaining chaos, waits for the worker and returns the hits
-// that Step hasn't returned yet. After that, misses have no consequences.
+// Close cancels the remaining chaos, waits for the worker, closes the engine
+// and returns the hits that Step hasn't returned yet. After that, misses have
+// no consequences.
 func (m *Match) Close() []Hit {
 	if m.queue == nil {
 		return nil
@@ -196,6 +202,9 @@ func (m *Match) Close() []Hit {
 		m.record(report.hit)
 	}
 	m.queue = nil
+	if err := m.engine.Close(); err != nil {
+		log.Printf("closing the chaos: %v", err)
+	}
 	return m.hits[seen:]
 }
 

@@ -26,7 +26,7 @@ func mockMatch(t *testing.T, infrastructure chaos.Infrastructure) *match.Match {
 	t.Helper()
 	cfg := chaos.DefaultConfig()
 	cfg.Infrastructure = infrastructure
-	engine, err := chaos.NewEngine(cfg, string(sim.Left), string(sim.Right))
+	engine, err := chaos.NewEngine(context.Background(), cfg, string(sim.Left), string(sim.Right))
 	require.NoError(t, err)
 	m, err := match.New(sim.New(1), engine)
 	require.NoError(t, err)
