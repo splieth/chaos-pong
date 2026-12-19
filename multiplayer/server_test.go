@@ -18,6 +18,8 @@ import (
 	_ "github.com/splieth/chaos-pong/chaos/mock"
 	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/metrics"
+	"github.com/splieth/chaos-pong/metrics/metricstest"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/protocol/protocoltest"
 	"github.com/splieth/chaos-pong/sim"
@@ -36,7 +38,7 @@ func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websock
 func newServerWithLog(t *testing.T, tickRate int, logger *slog.Logger) (server *Server, dial func() *websocket.Conn, stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate, logger)
+	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate, logger, metrics.New())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -216,13 +218,13 @@ func TestServer_TickRate(t *testing.T) {
 
 func TestNewServer_Invalid(t *testing.T) {
 	for _, tickRate := range []int{-1, 0, 7, 120} {
-		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate, quiet)
+		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate, quiet, metrics.New())
 		assert.ErrorContains(t, err, "has to divide 60")
 	}
 
 	cfg := chaos.DefaultConfig()
 	cfg.Mode = chaos.Live
-	_, err := NewServer(t.Context(), cfg, 60, quiet)
+	_, err := NewServer(t.Context(), cfg, 60, quiet, metrics.New())
 	assert.ErrorContains(t, err, "start with -live to allow it")
 }
 
@@ -568,5 +570,53 @@ func TestServer_LogsStrangePlayers(t *testing.T) {
 		assert.Equal(t, "WARN", refused[0]["level"])
 		assert.Equal(t, "register first", refused[0]["err"])
 		assert.NotEqual(t, unexpected[0]["conn"], refused[0]["conn"])
+	})
+}
+
+// --- Metrics ---
+
+func TestServer_CountsPlayersAndMatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		scrape := func() metricstest.Samples {
+			synctest.Wait()
+			return metricstest.Scrape(t, server.metrics.Handler())
+		}
+		samples := scrape()
+		assert.Contains(t, samples, `chaos_pong_players_connected`)
+		assert.Zero(t, samples[`chaos_pong_players_connected`])
+
+		stays := register(t, dial)
+		samples = scrape()
+		assert.Equal(t, 1.0, samples[`chaos_pong_players_connected`])
+		assert.Zero(t, samples[`chaos_pong_matches_started_total`], "one player is no match")
+
+		leaves := register(t, dial)
+		time.Sleep(20 * time.Second) // nobody moves, so somebody has to miss
+		samples = scrape()
+		assert.Equal(t, 2.0, samples[`chaos_pong_players_connected`])
+		assert.Equal(t, 1.0, samples[`chaos_pong_matches_started_total`])
+		assert.Equal(t, 1.0, samples[`chaos_pong_matches_running`])
+		assert.Positive(t, samples[`chaos_pong_ball_speed`])
+		score := stays.lastState(t).Score
+		assert.Positive(t, score.Left+score.Right)
+		assert.Equal(t, float64(score.Left), samples[`chaos_pong_score{player="left"}`])
+		assert.Equal(t, float64(score.Right), samples[`chaos_pong_score{player="right"}`])
+		remaining := samples[`chaos_pong_resources_remaining{player="left"}`] + samples[`chaos_pong_resources_remaining{player="right"}`]
+		assert.InDelta(t, 20-score.Left-score.Right, remaining, 1, "one resource per miss, the last hit may be on its way")
+
+		leaves.Close("")
+		time.Sleep(time.Second)
+		samples = scrape()
+		assert.Equal(t, 1.0, samples[`chaos_pong_players_connected`])
+		assert.Zero(t, samples[`chaos_pong_matches_running`])
+		assert.Equal(t, float64(score.Left), samples[`chaos_pong_score{player="left"}`], "the result stays on the board")
+
+		register(t, dial)
+		samples = scrape()
+		assert.Equal(t, 2.0, samples[`chaos_pong_matches_started_total`])
+		assert.Zero(t, samples[`chaos_pong_score{player="left"}`]+samples[`chaos_pong_score{player="right"}`])
+		assert.Equal(t, 20.0, samples[`chaos_pong_resources_remaining{player="left"}`]+samples[`chaos_pong_resources_remaining{player="right"}`],
+			"the next match has its own stage")
 	})
 }

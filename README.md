@@ -18,6 +18,7 @@ By default that infrastructure is made up, so you can play without a cloud accou
 - Every missed ball triggers a random chaos action in the background
 - A made-up infrastructure to destroy, separate for each player or shared
 - A panel with the health of the infrastructure and the latest hits
+- Prometheus metrics and a Grafana dashboard for a second screen
 - Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real
 - Deleting Compute Engine instances on GCP, as a dry run or for real
 
@@ -32,7 +33,7 @@ Nobody has pointed the cloud providers at a real account yet, see [Cloud Provide
 
 - Go 1.26+
 - AWS or GCP credentials, only for `dry-run` and `live`
-- Docker, only for `make test-moto`
+- Docker, only for `make test-moto` and `make dashboard`
 
 ## Getting Started
 
@@ -72,6 +73,7 @@ The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config
 |---|---|---|
 | `-addr` | `:4321` | Address to listen on |
 | `-tick-rate` | `60` | Updates per second, has to divide 60. Lower values save bandwidth and add some delay, the game speed stays the same. |
+| `-metrics-addr` | off | Address for Prometheus, see [Metrics](#metrics) |
 
 There is no password and no encryption. Anybody who can reach the server can join and miss balls on purpose, so keep it in your own network, above all in live mode.
 
@@ -255,6 +257,45 @@ type Stage interface {
 Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `chaos/providers`. Apart from the stage, a provider only takes and returns plain data, so it can move out of this repo and run as a plugin one day.
 
 The package `chaos/chaostest` has the tests every provider has to pass. A cloud provider runs them against a fake of its API.
+
+## Metrics
+
+The game and the server serve Prometheus metrics if you give them an address. The client has none, it only shows what the server plays.
+
+```bash
+make server ARGS="-metrics-addr :9321"
+curl localhost:9321/metrics
+```
+
+| Metric | Type | Labels | |
+|---|---|---|---|
+| `chaos_pong_matches_started_total` | counter | | Matches that have started |
+| `chaos_pong_matches_running` | gauge | | Matches that are being played |
+| `chaos_pong_players_connected` | gauge | | Players connected, server only |
+| `chaos_pong_points_total` | counter | `player` | Points scored |
+| `chaos_pong_score` | gauge | `player` | Score of the latest match |
+| `chaos_pong_ball_speed` | gauge | | Field units per second, 0 without a match |
+| `chaos_pong_chaos_info` | gauge | `mode`, `infrastructure` | Always 1, the labels describe the chaos |
+| `chaos_pong_chaos_actions_total` | counter | `provider`, `action`, `player`, `result` | Chaos actions |
+| `chaos_pong_chaos_action_duration_seconds` | histogram | `provider`, `action` | How long the actions took |
+| `chaos_pong_chaos_rejected_total` | counter | `player` | Misses that never reached an action |
+| `chaos_pong_resources_initial` | gauge | `player` | Resources at the start of the match |
+| `chaos_pong_resources_remaining` | gauge | `player` | Resources that are left |
+| `chaos_pong_health_ratio` | gauge | `player` | Share of the resources that is left, 0 to 1 |
+
+`player` is `left` or `right`. `result` is `success`, `failure` or `repeated`. A repeated action hit a resource that an earlier one had already destroyed, so it does no new damage. A miss gets rejected when the match has reached its `limit` or when too much chaos is waiting already.
+
+The score and the resources keep their last values after a match and start over with the next one. If the engine can't count the resources, their metrics disappear until it can again.
+
+The endpoint has no password. `:9321` is open to your whole network, `127.0.0.1:9321` only to your own computer.
+
+### Dashboard
+
+![Grafana during a match in simulation mode](docs/dashboard.png)
+
+`make dashboard` starts Prometheus and Grafana in Docker and `make dashboard-down` stops them. Prometheus scrapes the game on port 9321 of your computer every second, so start the game or the server with `-metrics-addr :9321`. With Docker Desktop, `127.0.0.1:9321` works too. The dashboard is the start page of <http://localhost:3000> and needs no login. To change it, log in as `admin` with the password `admin`. Both ports only listen on localhost.
+
+The setup lives in [`monitoring/`](monitoring). To use your own Grafana, import [`monitoring/grafana/chaos-pong.json`](monitoring/grafana/chaos-pong.json). It expects a Prometheus data source with the UID `prometheus`.
 
 ## Logging
 

@@ -14,6 +14,7 @@ import (
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/providers"
 	"github.com/splieth/chaos-pong/logging"
+	"github.com/splieth/chaos-pong/metrics"
 	"github.com/splieth/chaos-pong/multiplayer"
 	"github.com/splieth/chaos-pong/sim"
 )
@@ -23,6 +24,7 @@ func main() {
 	tickRate := flag.Int("tick-rate", sim.TicksPerSecond, "updates per second, the game speed stays the same")
 	configPath := flag.String("config", "", "path to the chaos config (default \""+chaos.DefaultConfigPath+"\" if it exists)")
 	live := flag.Bool("live", false, "allow mode live, which destroys real resources")
+	metricsAddr := metrics.Flag(flag.CommandLine)
 	logs := logging.Flags(flag.CommandLine)
 	flag.Parse()
 
@@ -37,9 +39,13 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the server right away
-	game, err := multiplayer.NewServer(ctx, cfg, *tickRate, logger)
+	stats := metrics.New()
+	game, err := multiplayer.NewServer(ctx, cfg, *tickRate, logger, stats)
 	if err != nil {
 		logging.Fatal(logger, "the server can't start", err)
+	}
+	if err := stats.Serve(ctx, *metricsAddr, logger); err != nil {
+		logging.Fatal(logger, "can't serve the metrics", err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/register", game)
