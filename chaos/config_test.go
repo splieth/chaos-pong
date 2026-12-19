@@ -1,12 +1,15 @@
 package chaos
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -229,4 +232,59 @@ func TestValidate_ReportsAllProblems(t *testing.T) {
 
 	assert.ErrorContains(t, err, "unknown mode")
 	assert.ErrorContains(t, err, "timeout must be positive")
+}
+
+func TestConfig_LogValue(t *testing.T) {
+	withProviders(t, map[string]Provider{
+		"mock":  fakeProvider{info: Info{Simulated: true}},
+		"cloud": fakeProvider{},
+		"other": fakeProvider{},
+	})
+	cfg := DefaultConfig()
+	cfg.Limit = 3
+	cfg.Logger = slog.Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"cloud": {Enabled: true, Actions: []string{"boom"}, Options: map[string]string{"token": "hunter2", "region": "eu"}},
+		"other": {Actions: []string{"bang"}},
+	}
+	tests := map[Mode]map[string]any{
+		Simulation: {"mock": map[string]any{"actions": nil, "options": nil}},
+		DryRun:     {"cloud": map[string]any{"actions": []any{"boom"}, "options": []any{"region", "token"}}},
+	}
+	for mode, providers := range tests {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg.Mode = mode
+			logger, log := logtest.New()
+
+			logger.Info("config", "chaos", cfg)
+
+			assert.Equal(t, map[string]any{
+				"mode":           string(mode),
+				"infrastructure": "separate",
+				"timeout":        float64(10 * time.Second),
+				"limit":          float64(3),
+				"providers":      providers,
+			}, log.Lines()[0]["chaos"])
+		})
+	}
+}
+
+func TestConfig_OptionValuesStayOutOfTheLog(t *testing.T) {
+	withProviders(t, map[string]Provider{"cloud": fakeProvider{}})
+	cfg := DefaultConfig()
+	cfg.Mode = DryRun
+	cfg.Providers = map[string]ProviderConfig{
+		"cloud": {Enabled: true, Options: map[string]string{"token": "hunter2"}},
+	}
+	values := map[string]any{"pointer": cfg, "value": *cfg, "provider": cfg.Providers["cloud"]}
+	for name, value := range values {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			slog.New(slog.NewTextHandler(&out, nil)).Info("config", "chaos", value)
+			slog.New(slog.NewJSONHandler(&out, nil)).Info("config", "chaos", value)
+
+			assert.Equal(t, 2, bytes.Count(out.Bytes(), []byte("token")), "%s", &out)
+			assert.NotContains(t, out.String(), "hunter2")
+		})
+	}
 }

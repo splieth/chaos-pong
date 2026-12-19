@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -671,4 +673,107 @@ func TestResources_Health(t *testing.T) {
 
 	_, known = Resources{}.Health()
 	assert.False(t, known)
+}
+
+// --- Logging ---
+
+// logTo makes the engine log to logger.
+func logTo(logger *slog.Logger) func(*Config) {
+	return func(cfg *Config) { cfg.Logger = logger }
+}
+
+func TestTrigger_LogsEveryEventOnce(t *testing.T) {
+	logger, log := logtest.New()
+	engine := engineWith(t, logTo(logger), func(context.Context) Result { return Succeeded("i-1", "Gone") })
+
+	engine.Trigger(ctx, Event{ID: "1", Player: "mario"})
+	engine.Trigger(ctx, Event{ID: "1", Player: "mario"})
+	engine.Trigger(ctx, Event{ID: "2", Player: "peach"})
+
+	lines := log.Find("chaos")
+	require.Len(t, lines, 2, "a repeated event gets no second line")
+	destroyed := lines[0].Attrs()
+	delete(destroyed, "duration") // may be too short to show up
+	assert.Equal(t, map[string]any{
+		"mode": "simulation", "event": "1", "player": "mario",
+		"provider": "mock", "action": "boom", "target": "i-1", "success": true, "message": "Gone",
+	}, destroyed)
+	assert.Equal(t, "INFO", lines[0]["level"])
+	assert.Equal(t, map[string]any{
+		"mode": "simulation", "event": "2", "player": "peach",
+		"success": false, "message": `unknown player "peach"`,
+	}, lines[1].Attrs())
+	assert.Equal(t, "WARN", lines[1]["level"], "failures are warnings")
+}
+
+func TestTrigger_LogsActionsThatFoundNothing(t *testing.T) {
+	logger, log := logtest.New()
+	engine := engineWith(t, logTo(logger), func(context.Context) Result { return Failed("", "nothing left") })
+
+	engine.Trigger(ctx, Event{ID: "1", Player: "mario"})
+
+	tries := log.Find("nothing to hit, trying another action")
+	require.Len(t, tries, 1)
+	assert.Equal(t, "DEBUG", tries[0]["level"])
+	assert.Equal(t, "boom", tries[0]["action"])
+	assert.Equal(t, "nothing left", tries[0]["message"])
+	assert.Len(t, log.Find("chaos"), 1)
+}
+
+func TestNewEngine_LogsTheStages(t *testing.T) {
+	tests := map[Infrastructure][]map[string]any{
+		Separate: {
+			{"mode": "simulation", "provider": "mock", "resources": float64(1), "player": "mario"},
+			{"mode": "simulation", "provider": "mock", "resources": float64(1), "player": "luigi"},
+		},
+		Shared: {{"mode": "simulation", "provider": "mock", "resources": float64(1)}},
+	}
+	for infrastructure, want := range tests {
+		t.Run(string(infrastructure), func(t *testing.T) {
+			logger, log := logtest.New()
+
+			engineWith(t, func(cfg *Config) {
+				cfg.Infrastructure = infrastructure
+				cfg.Logger = logger
+			}, nil)
+
+			var got []map[string]any
+			for _, line := range log.Find("stage opened") {
+				assert.Equal(t, "DEBUG", line["level"])
+				got = append(got, line.Attrs())
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestNewEngine_LogsToTheDefaultLogger(t *testing.T) {
+	logger, log := logtest.New()
+	old := slog.Default()
+	slog.SetDefault(logger)
+	t.Cleanup(func() { slog.SetDefault(old) })
+	engine := engineWith(t, nil, func(context.Context) Result { return Succeeded("i-1", "Gone") })
+
+	engine.Trigger(ctx, Event{ID: "1", Player: "mario"})
+
+	assert.Len(t, log.Find("chaos"), 1)
+}
+
+func TestResult_LogValue(t *testing.T) {
+	logger, log := logtest.New()
+
+	logger.Info("everything", "", Result{
+		Provider: "aws", Action: "boom", Target: "i-1", Success: true, Message: "Gone",
+		Duration: time.Second, Timestamp: time.Now(),
+	})
+	logger.Info("nothing", "", Result{})
+	logger.Info("with a key", "result", Failed("", "nope"))
+
+	lines := log.Lines()
+	assert.Equal(t, map[string]any{
+		"provider": "aws", "action": "boom", "target": "i-1", "success": true, "message": "Gone",
+		"duration": float64(time.Second),
+	}, lines[0].Attrs())
+	assert.Equal(t, map[string]any{"success": false}, lines[1].Attrs())
+	assert.Equal(t, map[string]any{"result": map[string]any{"success": false, "message": "nope"}}, lines[2].Attrs())
 }

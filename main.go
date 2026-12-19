@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/providers"
+	"github.com/splieth/chaos-pong/logging"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/ui"
@@ -19,34 +20,38 @@ import (
 func main() {
 	configPath := flag.String("config", "", "path to the chaos config (default \""+chaos.DefaultConfigPath+"\" if it exists)")
 	live := flag.Bool("live", false, "allow mode live, which destroys real resources")
+	logs := logging.Flags(flag.CommandLine)
 	flag.Parse()
+
+	logger := logs.Logger(os.Stderr)
+	slog.SetDefault(logger)
 
 	cfg, err := chaos.LoadConfig(*configPath)
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal(logger, "can't load the config", err)
 	}
 	cfg.AllowLive = *live
+	cfg.Logger = logger
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the game right away
 	engine, err := chaos.NewEngine(ctx, cfg, string(sim.Left), string(sim.Right))
 	if err != nil {
-		log.Fatalf("the chaos can't start:\n%v", err)
+		logging.Fatal(logger, "the chaos can't start", err)
 	}
-	pong, err := match.New(sim.New(rand.Uint64()), engine)
+	pong, err := match.New(sim.New(rand.Uint64()), engine, logger)
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal(logger, "the match can't start", err)
 	}
 	game, err := ui.New(pong)
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal(logger, "the game can't start", err)
 	}
+	logger.Info("the game starts", "chaos", cfg)
 
 	err = game.Run(ctx)
-	for _, hit := range pong.Close() {
-		log.Println(hit)
-	}
+	pong.Close()
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal(logger, "the game stopped", err)
 	}
 }

@@ -1,9 +1,10 @@
 package multiplayer
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -15,8 +16,9 @@ import (
 
 // Client is a match on a server, seen by one of the players.
 type Client struct {
-	conn *protocol.Conn
-	side sim.Side
+	conn   *protocol.Conn
+	side   sim.Side
+	logger *slog.Logger
 
 	mu       sync.Mutex
 	move     sim.Move // the last one sent
@@ -29,7 +31,7 @@ type Client struct {
 
 // Join asks for a place in the match. The client lives as long as the
 // connection, which the caller has to close.
-func Join(conn *protocol.Conn) (*Client, error) {
+func Join(conn *protocol.Conn, logger *slog.Logger) (*Client, error) {
 	conn.Send(protocol.Register{})
 	message, err := conn.Read()
 	if err != nil {
@@ -42,6 +44,7 @@ func Join(conn *protocol.Conn) (*Client, error) {
 	c := &Client{
 		conn:   conn,
 		side:   registered.Side,
+		logger: logger,
 		status: chaos.Status{Mode: registered.Mode, Infrastructure: registered.Infrastructure},
 		notice: fmt.Sprintf("You play on the %s, waiting for another player", registered.Side),
 	}
@@ -84,7 +87,7 @@ func (c *Client) listen() {
 	for {
 		message, err := c.conn.Read()
 		if err != nil {
-			log.Println("disconnected:", err)
+			c.logger.Info("disconnected", "err", err)
 			c.disconnected(err)
 			return
 		}
@@ -108,11 +111,16 @@ func (c *Client) handle(message protocol.Message) {
 		hit := hitFrom(message)
 		c.hits = append(c.hits, hit)
 		c.fresh = append(c.fresh, hit)
+		level := slog.LevelInfo
+		if !hit.Result.Success {
+			level = slog.LevelWarn
+		}
+		c.logger.LogAttrs(context.Background(), level, "chaos", slog.Any("", hit))
 		c.status.Players = playersFrom(message.Resources)
 	case protocol.End:
 		c.notice = "The other player left, waiting for a new one"
 	default:
-		log.Printf("unexpected %T", message)
+		c.logger.Warn("unexpected message", "type", fmt.Sprintf("%T", message))
 	}
 }
 

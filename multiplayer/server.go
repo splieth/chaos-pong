@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"sync"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/logging"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/sim"
@@ -33,7 +34,8 @@ var upgrader = websocket.Upgrader{}
 type Server struct {
 	ctx      context.Context
 	cfg      *chaos.Config
-	newMatch func() (*match.Match, error)
+	logger   *slog.Logger
+	newMatch func(logger *slog.Logger) (*match.Match, error)
 	tickRate int
 	running  sync.WaitGroup // requests and matches
 
@@ -43,37 +45,45 @@ type Server struct {
 }
 
 type player struct {
-	conn *protocol.Conn
-	side sim.Side
-	move sim.Move // guarded by Server.mu
+	id     string // of the connection, the side alone gets reused
+	conn   *protocol.Conn
+	logger *slog.Logger
+	side   sim.Side
+	move   sim.Move // guarded by Server.mu
 }
 
 // NewServer checks the config and whether the chaos can reach its resources.
 // The server runs until ctx is done. tickRate is how often it updates the
 // players per second, the speed of the game stays the same.
-func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int) (*Server, error) {
+//
+// Every log line about a player has the ID of their connection, every line
+// about a match the ID of that match.
+func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slog.Logger) (*Server, error) {
 	if tickRate <= 0 || sim.TicksPerSecond%tickRate != 0 {
 		return nil, fmt.Errorf("tick rate %d has to divide %d", tickRate, sim.TicksPerSecond)
 	}
-	newEngine := func() (*chaos.Engine, error) {
-		return chaos.NewEngine(ctx, cfg, string(sim.Left), string(sim.Right))
+	newEngine := func(logger *slog.Logger) (*chaos.Engine, error) {
+		own := *cfg
+		own.Logger = logger
+		return chaos.NewEngine(ctx, &own, string(sim.Left), string(sim.Right))
 	}
-	engine, err := newEngine()
+	engine, err := newEngine(logger)
 	if err != nil {
-		return nil, fmt.Errorf("the chaos can't start:\n%w", err)
+		return nil, err
 	}
 	_ = engine.Close() // every match gets its own
 	return &Server{
 		ctx:      ctx,
 		cfg:      cfg,
+		logger:   logger,
 		tickRate: tickRate,
 		players:  map[sim.Side]*player{},
-		newMatch: func() (*match.Match, error) {
-			engine, err := newEngine()
+		newMatch: func(logger *slog.Logger) (*match.Match, error) {
+			engine, err := newEngine(logger)
 			if err != nil {
 				return nil, err
 			}
-			return match.New(sim.New(rand.Uint64()), engine)
+			return match.New(sim.New(rand.Uint64()), engine, logger)
 		},
 	}, nil
 }
@@ -103,29 +113,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.running.Done()
 
+	id := logging.ID()
+	logger := s.logger.With("conn", id)
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Println("upgrade:", err)
+		logger.Warn("can't upgrade to a WebSocket", "remote", r.RemoteAddr, "err", err)
 		return
 	}
+	logger.Info("connected", "remote", r.RemoteAddr)
 	ws.SetReadLimit(maxMessageSize)
-	conn := protocol.NewConn(ws)
+	conn := protocol.NewConn(ws, logger)
 	stop := context.AfterFunc(s.ctx, func() { conn.Close("the server is shutting down") })
 	defer stop()
 
 	if err := waitForRegister(conn); err != nil {
-		log.Println("register:", err)
+		logger.Warn("didn't register", "err", err)
 		conn.Close(refusal(err))
 		return
 	}
-	p, ok := s.join(conn)
+	p, ok := s.join(id, conn, logger)
 	if !ok {
-		log.Println("turned a player away, both sides are taken")
+		logger.Info("turned away, both sides are taken")
 		conn.Close("both sides are taken")
 		return
 	}
 	err = s.listen(p)
-	log.Printf("%s is gone: %v", p.side, err)
+	p.logger.Info("disconnected", "err", err)
 	s.leave(p)
 	conn.Close(refusal(err))
 }
@@ -157,11 +170,11 @@ func refusal(err error) string {
 }
 
 // join gives the player a free side.
-func (s *Server) join(conn *protocol.Conn) (p *player, ok bool) {
+func (s *Server) join(id string, conn *protocol.Conn, logger *slog.Logger) (p *player, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	p = &player{conn: conn}
+	p = &player{id: id, conn: conn}
 	switch {
 	case s.players[sim.Left] == nil:
 		p.side = sim.Left
@@ -171,7 +184,8 @@ func (s *Server) join(conn *protocol.Conn) (p *player, ok bool) {
 		return nil, false
 	}
 	s.players[p.side] = p
-	log.Println(p.side, "joined")
+	p.logger = logger.With("player", string(p.side))
+	p.logger.Info("joined")
 	conn.Send(protocol.Registered{Side: p.side, Mode: s.cfg.Mode, Infrastructure: s.cfg.Infrastructure})
 	s.startIfReady()
 	return p, true
@@ -208,7 +222,7 @@ func (s *Server) listen(p *player) error {
 			p.move = message.Move
 			s.mu.Unlock()
 		default:
-			log.Printf("%s sent an unexpected %T", p.side, message)
+			p.logger.Warn("unexpected message", "type", fmt.Sprintf("%T", message))
 		}
 	}
 }
@@ -225,9 +239,10 @@ func (s *Server) startIfReady() {
 
 	s.running.Go(func() {
 		defer stop()
-		err := s.play(ctx, left, right)
+		logger := s.logger.With("match", logging.ID())
+		err := s.play(ctx, left, right, logger)
 		if err != nil {
-			log.Println("starting the match:", err)
+			logging.Report(logger, "the match can't start", err)
 		}
 
 		s.mu.Lock()
@@ -248,8 +263,8 @@ func (s *Server) startIfReady() {
 
 // play runs a match until ctx is done. It only returns an error if the match
 // couldn't start.
-func (s *Server) play(ctx context.Context, left, right *player) error {
-	m, err := s.newMatch()
+func (s *Server) play(ctx context.Context, left, right *player, logger *slog.Logger) error {
+	m, err := s.newMatch(logger)
 	if err != nil {
 		return err
 	}
@@ -260,12 +275,11 @@ func (s *Server) play(ctx context.Context, left, right *player) error {
 	}
 	sendHits := func(hits []match.Hit) {
 		for _, hit := range hits {
-			log.Println(hit)
 			send(hitMessage(hit, m.Status()))
 		}
 	}
 
-	log.Println("the match starts")
+	logger.Info("match started", slog.Group("conns", "left", left.id, "right", right.id))
 	send(protocol.Start{Resources: resources(m.Status())})
 	ticker := time.NewTicker(time.Second / time.Duration(s.tickRate))
 	defer ticker.Stop()
@@ -273,7 +287,8 @@ func (s *Server) play(ctx context.Context, left, right *player) error {
 		select {
 		case <-ctx.Done():
 			sendHits(m.Close())
-			log.Println("the match is over")
+			score := m.Game.View().Score
+			logger.Info("match over", slog.Group("score", "left", score.Left, "right", score.Right))
 			send(protocol.End{})
 			return nil
 		case <-ticker.C:

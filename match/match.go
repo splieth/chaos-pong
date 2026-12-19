@@ -5,7 +5,7 @@ package match
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/splieth/chaos-pong/chaos"
@@ -31,19 +31,13 @@ type Hit struct {
 	Repeated bool
 }
 
-func (h Hit) String() string {
-	result := h.Result
-	if !result.Success {
-		if result.Target == "" {
-			return fmt.Sprintf("%s missed, but chaos failed: %s", h.Player, result.Message)
-		}
-		return fmt.Sprintf("%s missed, but chaos failed on %s: %s", h.Player, result.Target, result.Message)
-	}
-	text := fmt.Sprintf("%s missed: %s %s", h.Player, result.Message, result.Target)
+// LogValue adds the player to the fields of the result.
+func (h Hit) LogValue() slog.Value {
+	attrs := []slog.Attr{slog.String("player", string(h.Player)), slog.Any("", h.Result)}
 	if h.Repeated {
-		text += " (again)"
+		attrs = append(attrs, slog.Bool("repeated", true))
 	}
-	return text
+	return slog.GroupValue(attrs...)
 }
 
 // View is everything there is to show of a match, wherever it is played.
@@ -77,6 +71,7 @@ type Match struct {
 	misses    int
 
 	engine  Chaos
+	logger  *slog.Logger
 	queue   chan miss // nil without chaos
 	reports chan report
 	cancel  context.CancelFunc
@@ -100,10 +95,14 @@ type resource struct {
 // New starts the chaos worker, Close stops it. Without engine, misses have no
 // consequences. Every match needs a new game and a new engine. The match
 // closes the engine when it is over, or right away if it can't start.
-func New(game *sim.Game, engine Chaos) (*Match, error) {
+//
+// The engine logs its results itself. The logger is for what goes wrong
+// around it.
+func New(game *sim.Game, engine Chaos, logger *slog.Logger) (*Match, error) {
 	m := &Match{
 		Game:      game,
 		destroyed: map[resource]bool{},
+		logger:    logger,
 	}
 	if engine == nil {
 		return m, nil
@@ -121,23 +120,23 @@ func New(game *sim.Game, engine Chaos) (*Match, error) {
 	m.cancel = cancel
 	m.queue = make(chan miss, queueSize)
 	m.reports = make(chan report, queueSize)
-	go work(ctx, engine, status, m.queue, m.reports)
+	go m.work(ctx, status, m.queue, m.reports)
 	return m, nil
 }
 
 // work handles one miss after the other until the queue is closed.
-func work(ctx context.Context, engine Chaos, status chaos.Status, queue <-chan miss, reports chan<- report) {
+func (m *Match) work(ctx context.Context, status chaos.Status, queue <-chan miss, reports chan<- report) {
 	defer close(reports)
 	for miss := range queue {
 		event := chaos.Event{ID: miss.id, Player: string(miss.player)}
-		hit := Hit{Player: miss.player, Result: engine.Trigger(ctx, event)}
+		hit := Hit{Player: miss.player, Result: m.engine.Trigger(ctx, event)}
 
-		if current, err := engine.Status(ctx); err == nil {
+		if current, err := m.engine.Status(ctx); err == nil {
 			status = current
 		} else {
 			status.Players = nil // better unknown than outdated
 			if ctx.Err() == nil {
-				log.Printf("reading the chaos status: %v", err)
+				m.logger.Warn("can't read the chaos status", "err", err)
 			}
 		}
 		reports <- report{hit: hit, status: status}
@@ -155,12 +154,16 @@ func (m *Match) Step(in sim.Input) []Hit {
 	seen := len(m.hits)
 	if missed != "" {
 		m.misses++
+		id := fmt.Sprintf("miss-%d", m.misses)
 		select {
-		case m.queue <- miss{id: fmt.Sprintf("miss-%d", m.misses), player: missed}:
+		case m.queue <- miss{id: id, player: missed}:
 		default:
 			result := chaos.Failed("", "too much chaos at once")
 			result.Timestamp = time.Now()
-			m.record(Hit{Player: missed, Result: result})
+			hit := Hit{Player: missed, Result: result}
+			// The engine never sees this one.
+			m.logger.LogAttrs(context.Background(), slog.LevelWarn, "chaos", slog.String("event", id), slog.Any("", hit))
+			m.record(hit)
 		}
 	}
 	for {
@@ -203,7 +206,7 @@ func (m *Match) Close() []Hit {
 	}
 	m.queue = nil
 	if err := m.engine.Close(); err != nil {
-		log.Printf("closing the chaos: %v", err)
+		m.logger.Warn("can't close the chaos", "err", err)
 	}
 	return m.hits[seen:]
 }

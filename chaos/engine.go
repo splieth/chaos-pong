@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ type Engine struct {
 	timeout        time.Duration
 	limit          int // 0 means none
 	players        map[string]*scope
+	logger         *slog.Logger
 
 	mu     sync.Mutex
 	runs   map[string]*run // by event ID
@@ -62,6 +64,8 @@ type run struct {
 // resources here, so wrong credentials and missing tags show up before the
 // first miss. The game picks the player names, they also decide which
 // resources belong to whom. Close the engine after the match.
+//
+// The engine logs every event to cfg.Logger, failures as warnings.
 func NewEngine(ctx context.Context, cfg *Config, players ...string) (*Engine, error) {
 	if err := errors.Join(cfg.Validate(), validatePlayers(players)); err != nil {
 		return nil, err
@@ -74,6 +78,7 @@ func NewEngine(ctx context.Context, cfg *Config, players ...string) (*Engine, er
 		limit:          cfg.Limit,
 		players:        map[string]*scope{},
 		runs:           map[string]*run{},
+		logger:         cfg.logger().With("mode", string(cfg.Mode)),
 	}
 	if cfg.Infrastructure == Shared {
 		shared, err := engine.open(ctx, "", cfg)
@@ -98,7 +103,7 @@ func NewEngine(ctx context.Context, cfg *Config, players ...string) (*Engine, er
 // open adds the scope of a player to the engine. If that fails, it closes
 // the ones that are already there.
 func (e *Engine) open(ctx context.Context, player string, cfg *Config) (*scope, error) {
-	scope, err := openScope(ctx, player, cfg)
+	scope, err := openScope(ctx, player, cfg, e.logger)
 	if err != nil {
 		_ = e.Close()
 		return nil, err
@@ -140,7 +145,7 @@ func validatePlayers(players []string) error {
 
 // openScope opens the stages of one player, or of all of them without a
 // name. If one of them fails, it closes the others again.
-func openScope(ctx context.Context, player string, cfg *Config) (_ *scope, err error) {
+func openScope(ctx context.Context, player string, cfg *Config, logger *slog.Logger) (_ *scope, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
@@ -154,6 +159,8 @@ func openScope(ctx context.Context, player string, cfg *Config) (_ *scope, err e
 	owner := player
 	if owner == "" {
 		owner = "the shared stage"
+	} else {
+		logger = logger.With("player", player)
 	}
 
 	for _, name := range cfg.activeProviders() {
@@ -170,6 +177,7 @@ func openScope(ctx context.Context, player string, cfg *Config) (_ *scope, err e
 		for _, action := range stage.Actions() {
 			opened.actions = append(opened.actions, stageAction{provider: name, stage: stage, name: action})
 		}
+		logger.Debug("stage opened", "provider", name, "resources", stage.Total())
 	}
 	return opened, nil
 }
@@ -193,15 +201,29 @@ func (s *scope) close() error {
 // For the same reason every action that got as far as picking a target counts
 // towards the limit of the match. Once that is used up, events are rejected.
 func (e *Engine) Trigger(ctx context.Context, event Event) Result {
+	result, repeated := e.trigger(ctx, event)
+	if !repeated {
+		level := slog.LevelInfo
+		if !result.Success {
+			level = slog.LevelWarn
+		}
+		e.logger.LogAttrs(ctx, level, "chaos",
+			slog.String("event", event.ID), slog.String("player", event.Player), slog.Any("", result))
+	}
+	return result
+}
+
+// trigger also reports whether the event was sent before.
+func (e *Engine) trigger(ctx context.Context, event Event) (_ Result, repeated bool) {
 	scope, ok := e.players[event.Player]
 	if !ok {
-		return rejected(fmt.Sprintf("unknown player %q", event.Player))
+		return rejected(fmt.Sprintf("unknown player %q", event.Player)), false
 	}
 	if event.ID == "" {
-		return rejected("event without an ID")
+		return rejected("event without an ID"), false
 	}
 	if err := ctx.Err(); err != nil {
-		return rejected(err.Error())
+		return rejected(err.Error()), false
 	}
 
 	e.mu.Lock()
@@ -215,15 +237,15 @@ func (e *Engine) Trigger(ctx context.Context, event Event) Result {
 	if repeated {
 		select {
 		case <-current.done:
-			return current.result
+			return current.result, true
 		case <-ctx.Done():
-			return rejected(ctx.Err().Error())
+			return rejected(ctx.Err().Error()), true
 		}
 	}
 
 	defer close(current.done)
 	current.result = e.runWithinLimit(ctx, scope)
-	return current.result
+	return current.result, false
 }
 
 func (e *Engine) runWithinLimit(ctx context.Context, scope *scope) Result {
@@ -300,6 +322,7 @@ func (e *Engine) runRandom(ctx context.Context, scope *scope) Result {
 		if result.Success || result.Target != "" || ctx.Err() != nil {
 			break
 		}
+		e.logger.LogAttrs(ctx, slog.LevelDebug, "nothing to hit, trying another action", slog.Any("", result))
 	}
 	return result
 }

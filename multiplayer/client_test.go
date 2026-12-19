@@ -8,6 +8,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/splieth/chaos-pong/chaos"
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/protocol/protocoltest"
@@ -24,11 +25,11 @@ func connect(t *testing.T, serve func(*protocol.Conn)) *protocol.Conn {
 		if !assert.NoError(t, err) {
 			return
 		}
-		conn := protocol.NewConn(ws)
+		conn := protocol.NewConn(ws, quiet)
 		defer conn.Close("")
 		serve(conn)
 	}))
-	conn := protocol.NewConn(dial())
+	conn := protocol.NewConn(dial(), quiet)
 	t.Cleanup(func() { conn.Close("") })
 	return conn
 }
@@ -62,7 +63,7 @@ func TestJoin(t *testing.T) {
 					tt.answer(conn)
 				})
 
-				client, err := Join(conn)
+				client, err := Join(conn, quiet)
 
 				if tt.err != "" {
 					assert.ErrorContains(t, err, tt.err)
@@ -90,7 +91,7 @@ func TestClient_OnlySendsChanges(t *testing.T) {
 				received <- message
 			}
 		})
-		client, err := Join(conn)
+		client, err := Join(conn, quiet)
 		require.NoError(t, err)
 
 		for _, in := range []sim.Input{{}, {Left: sim.Up}, {Left: sim.Up}, {}, {Right: sim.Down}, {Left: sim.Up, Right: sim.Down}} {
@@ -132,7 +133,7 @@ func TestClient_ConnectionLost(t *testing.T) {
 						}
 					}
 				})
-				client, err := Join(conn)
+				client, err := Join(conn, quiet)
 				require.NoError(t, err)
 
 				tt.lose(<-servers, conn)
@@ -149,9 +150,9 @@ func TestClient_ConnectionLost(t *testing.T) {
 // join returns a client the way the real program creates it.
 func join(t *testing.T, dial func() *websocket.Conn) *Client {
 	t.Helper()
-	conn := protocol.NewConn(dial())
+	conn := protocol.NewConn(dial(), quiet)
 	t.Cleanup(func() { conn.Close("") })
-	client, err := Join(conn)
+	client, err := Join(conn, quiet)
 	require.NoError(t, err)
 	return client
 }
@@ -239,5 +240,38 @@ func TestTwoClients_ServerStops(t *testing.T) {
 			assert.Equal(t, "Connection lost: the server is shutting down", client.View().Notice)
 			assert.NotPanics(t, func() { client.Step(sim.Input{Left: sim.Up}) })
 		}
+	})
+}
+
+func TestClient_LogsHits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := connect(t, func(conn *protocol.Conn) {
+			conn.Send(protocol.Registered{Side: sim.Left})
+			conn.Send(protocol.Hit{Player: sim.Right, Success: true, Target: "i-1", Message: "Terminated instance"})
+			conn.Send(protocol.Hit{Player: sim.Left, Message: "access denied"})
+			conn.Send(protocol.Registered{})
+			_, _ = conn.Read() // until the client hangs up
+		})
+		logger, log := logtest.New()
+		_, err := Join(conn, logger)
+		require.NoError(t, err)
+		synctest.Wait()
+
+		hits := log.Find("chaos")
+		require.Len(t, hits, 2)
+		assert.Equal(t, "INFO", hits[0]["level"])
+		assert.Equal(t, map[string]any{
+			"player": "right", "target": "i-1", "success": true, "message": "Terminated instance",
+		}, hits[0].Attrs())
+		assert.Equal(t, "WARN", hits[1]["level"])
+		assert.Equal(t, map[string]any{"player": "left", "success": false, "message": "access denied"}, hits[1].Attrs())
+
+		unexpected := log.Find("unexpected message")
+		require.Len(t, unexpected, 1)
+		assert.Equal(t, "protocol.Registered", unexpected[0]["type"])
+
+		conn.Close("")
+		synctest.Wait()
+		assert.Len(t, log.Find("disconnected"), 1)
 	})
 }

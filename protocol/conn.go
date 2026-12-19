@@ -2,7 +2,7 @@ package protocol
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -20,9 +20,10 @@ const (
 // gone. Keep calling Read, it also answers the heartbeats. Everything else is
 // safe for concurrent use.
 type Conn struct {
-	ws    *websocket.Conn
-	pings chan string   // waiting for an answer
-	done  chan struct{} // closed once the writer has stopped
+	ws     *websocket.Conn
+	logger *slog.Logger
+	pings  chan string   // waiting for an answer
+	done   chan struct{} // closed once the writer has stopped
 
 	mu     sync.Mutex
 	queue  chan Message
@@ -32,12 +33,13 @@ type Conn struct {
 
 // NewConn takes over ws. Close has to be called in any case, even after Read
 // has failed.
-func NewConn(ws *websocket.Conn) *Conn {
+func NewConn(ws *websocket.Conn, logger *slog.Logger) *Conn {
 	c := &Conn{
-		ws:    ws,
-		pings: make(chan string, 1),
-		done:  make(chan struct{}),
-		queue: make(chan Message, queueSize),
+		ws:     ws,
+		logger: logger,
+		pings:  make(chan string, 1),
+		done:   make(chan struct{}),
+		queue:  make(chan Message, queueSize),
 	}
 	c.stillAlive()
 	ws.SetPongHandler(func(string) error {
@@ -77,7 +79,7 @@ func (c *Conn) Read() (Message, error) {
 		case errors.Is(err, ErrVersion):
 			return nil, err
 		}
-		log.Println("skipped:", err)
+		c.logger.Warn("skipped a message", "err", err)
 	}
 }
 
@@ -92,7 +94,7 @@ func (c *Conn) Send(message Message) {
 	select {
 	case c.queue <- message:
 	default:
-		log.Println("write: the other side is too slow")
+		c.logger.Warn("the other side is too slow, hanging up")
 		_ = c.ws.Close()
 	}
 }
@@ -139,7 +141,7 @@ func (c *Conn) write() {
 			return // Read has already reported that the other side hung up
 		}
 		if err != nil {
-			log.Println("write:", err)
+			c.logger.Debug("can't write", "err", err)
 			return
 		}
 	}

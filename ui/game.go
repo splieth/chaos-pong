@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image/color"
 	_ "image/png" // format of the images
-	"log"
 
 	"github.com/golang/freetype/truetype"
 	"github.com/hajimehoshi/ebiten/v2"
@@ -134,7 +133,6 @@ func (g *Game) Update() error {
 		g.flash[side] = max(0, g.flash[side]-1)
 	}
 	for _, hit := range g.match.Step(readInput(ebiten.IsKeyPressed)) {
-		log.Println(hit)
 		g.startFlash(hit)
 	}
 	return nil

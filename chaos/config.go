@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -49,12 +50,45 @@ type Config struct {
 	// AllowLive has to be set in addition to Mode. It can't come from the
 	// file, so a config alone never destroys anything.
 	AllowLive bool `yaml:"-"`
+	// Logger gets a line for every event. Nil means slog.Default().
+	Logger *slog.Logger `yaml:"-"`
+}
+
+// LogValue lists the providers that take part in the mode. It leaves out the
+// values of their options, they may be secrets.
+func (c Config) LogValue() slog.Value {
+	var providers []slog.Attr
+	for _, name := range c.activeProviders() {
+		providers = append(providers, slog.Any(name, c.Providers[name]))
+	}
+	return slog.GroupValue(
+		slog.String("mode", string(c.Mode)),
+		slog.String("infrastructure", string(c.Infrastructure)),
+		slog.Duration("timeout", c.Timeout),
+		slog.Int("limit", c.Limit),
+		slog.Attr{Key: "providers", Value: slog.GroupValue(providers...)},
+	)
+}
+
+func (c *Config) logger() *slog.Logger {
+	if c.Logger == nil {
+		return slog.Default()
+	}
+	return c.Logger
 }
 
 type ProviderConfig struct {
 	Enabled bool              `yaml:"enabled"`
 	Actions []string          `yaml:"actions"`
 	Options map[string]string `yaml:",inline"`
+}
+
+// LogValue names the options that are set without their values.
+func (c ProviderConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Any("actions", c.Actions),
+		slog.Any("options", slices.Sorted(maps.Keys(c.Options))),
+	)
 }
 
 // HasAction reports whether the named action is configured. An empty list

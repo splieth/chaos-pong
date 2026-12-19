@@ -111,12 +111,7 @@ The chaos panel shows the health of each player and the latest hits. On a shared
 
 With a `limit`, the match stops destroying things once it has hit that many resources. Later misses are logged as failed. A failed action counts too if it got as far as picking a resource, because after a timeout nobody knows whether that resource survived.
 
-Everything also goes to the terminal:
-
-```
-left missed: Terminated instance i-083539d437c144fed
-right missed: Dropped database db-034f9380d341da00f
-```
+Every hit also goes to the log, see [Logging](#logging).
 
 If the cloud is so slow that 16 misses are already waiting, further ones are dropped and logged as failed. Quitting the game with Escape, Ctrl-C or the window's close button cancels whatever is still running. In live mode, a cancelled action may still have gone through.
 
@@ -227,6 +222,8 @@ status, err := engine.Status(ctx)
 
 Every event needs its own ID. If you send the same one twice, you get the first result again and nothing else breaks. Import the providers you want, for example `_ "github.com/splieth/chaos-pong/chaos/aws"`.
 
+The engine logs every event with `log/slog`. Set `cfg.Logger` to give it your own logger, otherwise it uses `slog.Default()`.
+
 ### Adding a Provider
 
 A provider implements two interfaces from the `chaos` package:
@@ -258,6 +255,27 @@ type Stage interface {
 Create a sub-package under `chaos/`, call `chaos.RegisterProvider()` from its `init()` and import the package in `chaos/providers`. Apart from the stage, a provider only takes and returns plain data, so it can move out of this repo and run as a plugin one day.
 
 The package `chaos/chaostest` has the tests every provider has to pass. A cloud provider runs them against a fake of its API.
+
+## Logging
+
+The game, the server and the client log to the terminal. All three take the same flags:
+
+| Flag | Default | |
+|---|---|---|
+| `-log-level` | `info` | `debug`, `info`, `warn` or `error` |
+| `-log-format` | `text` | `text` or `json` |
+
+Every chaos event gets one line. If it failed, the line is a warning:
+
+```
+time=2026-12-19T04:49:04.219+01:00 level=INFO msg=chaos match=74d2f768 mode=simulation event=miss-1 player=right provider=mock action=database-drop target=db-0b4dbb029bd542edf success=true message="Dropped database" duration=3.125µs
+```
+
+The server gives every match and every connection an ID. Lines about a match have a `match` field, lines about a player a `conn` field, and `match started` says which connections play against each other. The local game has only one match, so it leaves the ID out.
+
+With `-log-level debug` you also see how many resources each provider found at the start and which actions had nothing left to hit.
+
+The config is logged once at startup. A provider may take a secret as an option, so the log only names the options that are set and leaves out their values. An error can still quote a value that is wrong, like a count that isn't a number.
 
 ## License
 
