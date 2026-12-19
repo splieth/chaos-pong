@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // quietMatch is a match without chaos.
 func quietMatch(t *testing.T) *match.Match {
 	t.Helper()
-	m, err := match.New(sim.New(1), nil)
+	m, err := match.New(sim.New(1), nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	return m
 }
@@ -28,7 +29,7 @@ func mockMatch(t *testing.T, infrastructure chaos.Infrastructure) *match.Match {
 	cfg.Infrastructure = infrastructure
 	engine, err := chaos.NewEngine(context.Background(), cfg, string(sim.Left), string(sim.Right))
 	require.NoError(t, err)
-	m, err := match.New(sim.New(1), engine)
+	m, err := match.New(sim.New(1), engine, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	t.Cleanup(func() { m.Close() })
 	return m

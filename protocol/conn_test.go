@@ -1,6 +1,7 @@
 package protocol_test
 
 import (
+	"log/slog"
 	"math"
 	"net/http"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/protocol/protocoltest"
 	"github.com/splieth/chaos-pong/sim"
@@ -16,8 +18,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var quiet = slog.New(slog.DiscardHandler)
+
 // pair returns a Conn and the plain WebSocket on the other side.
 func pair(t *testing.T) (*protocol.Conn, *websocket.Conn) {
+	t.Helper()
+	return pairWithLog(t, quiet)
+}
+
+// pairWithLog is a pair whose Conn logs to logger.
+func pairWithLog(t *testing.T, logger *slog.Logger) (*protocol.Conn, *websocket.Conn) {
 	t.Helper()
 	accepted := make(chan *websocket.Conn, 1)
 	dial := protocoltest.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +38,7 @@ func pair(t *testing.T) (*protocol.Conn, *websocket.Conn) {
 		}
 	}))
 	other := dial()
-	conn := protocol.NewConn(<-accepted)
+	conn := protocol.NewConn(<-accepted, logger)
 	t.Cleanup(func() { conn.Close("") })
 	return conn, other
 }
@@ -48,7 +58,7 @@ func readAll(conn *protocol.Conn) ([]protocol.Message, error) {
 func TestConn_ExchangesMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, ws := pair(t)
-		b := protocol.NewConn(ws)
+		b := protocol.NewConn(ws, quiet)
 
 		go func() {
 			a.Send(protocol.Registered{Side: sim.Left})
@@ -65,7 +75,8 @@ func TestConn_ExchangesMessages(t *testing.T) {
 
 func TestConn_SkipsWhatItCantRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		conn, other := pair(t)
+		logger, log := logtest.New()
+		conn, other := pairWithLog(t, logger)
 
 		go func() {
 			for _, raw := range []string{"m abc 1", "", `{"v":1,"type":"teleport","data":{}}`, `{"v":1,"type":"input","data":{"move":-1}}`} {
@@ -77,6 +88,10 @@ func TestConn_SkipsWhatItCantRead(t *testing.T) {
 
 		assert.Equal(t, []protocol.Message{protocol.Input{Move: sim.Up}}, messages)
 		assert.Error(t, err)
+		skipped := log.Find("skipped a message")
+		require.Len(t, skipped, 3)
+		assert.Equal(t, "WARN", skipped[0]["level"])
+		assert.NotEmpty(t, skipped[0]["err"])
 	})
 }
 
@@ -96,7 +111,7 @@ func TestConn_OtherVersion(t *testing.T) {
 func TestConn_StaysOpenWhenNobodyTalks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, ws := pair(t)
-		b := protocol.NewConn(ws)
+		b := protocol.NewConn(ws, quiet)
 		var reading sync.WaitGroup
 		reading.Go(func() { _, _ = readAll(a) })
 
@@ -183,7 +198,8 @@ func TestConn_NoticesAPeerThatStopsReading(t *testing.T) {
 
 func TestConn_SendNeverBlocks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		conn, _ := pair(t)
+		logger, log := logtest.New()
+		conn, _ := pairWithLog(t, logger)
 		start := time.Now()
 
 		for range 1000 {
@@ -193,6 +209,8 @@ func TestConn_SendNeverBlocks(t *testing.T) {
 
 		assert.Error(t, err)
 		assert.Zero(t, time.Since(start))
+		require.NotEmpty(t, log.Find("the other side is too slow, hanging up"))
+		assert.Equal(t, "WARN", log.Lines()[0]["level"])
 	})
 }
 

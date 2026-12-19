@@ -3,12 +3,15 @@ package match
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
 
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/mock"
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/splieth/chaos-pong/sim/geom"
 	"github.com/stretchr/testify/assert"
@@ -44,9 +47,11 @@ func (f *fakeChaos) Status(context.Context) (chaos.Status, error) {
 	return f.status()
 }
 
+var quiet = slog.New(slog.DiscardHandler)
+
 func newMatch(t *testing.T, engine Chaos) *Match {
 	t.Helper()
-	m, err := New(sim.New(1), engine)
+	m, err := New(sim.New(1), engine, quiet)
 	require.NoError(t, err)
 	return m
 }
@@ -217,7 +222,7 @@ func TestNew_StatusFails(t *testing.T) {
 		return chaos.Status{}, errors.New("no permission")
 	}}
 
-	_, err := New(sim.New(1), engine)
+	_, err := New(sim.New(1), engine, quiet)
 
 	assert.ErrorContains(t, err, "no permission")
 	assert.Equal(t, 1, engine.closed)
@@ -293,20 +298,85 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 	})
 }
 
-func TestHit_String(t *testing.T) {
+func TestStep_LogsWhatTheEngineNeverSees(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		m, err := New(sim.New(1), &fakeChaos{trigger: hang}, logger)
+		require.NoError(t, err)
+		defer m.Close()
+
+		missBall(m, sim.Left)
+		synctest.Wait() // the worker is busy now
+		for range queueSize {
+			missBall(m, sim.Right)
+		}
+		assert.Empty(t, log.Lines(), "the engine logs those")
+		missBall(m, sim.Left)
+
+		lines := log.Find("chaos")
+		require.Len(t, lines, 1)
+		assert.Equal(t, "WARN", lines[0]["level"])
+		assert.Equal(t, map[string]any{
+			"event": fmt.Sprintf("miss-%d", queueSize+2), "player": "left",
+			"success": false, "message": "too much chaos at once",
+		}, lines[0].Attrs())
+	})
+}
+
+func TestMatch_LogsTroubleWithTheChaos(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		broken := false
+		m, err := New(sim.New(1), &fakeChaos{trigger: destroy, status: func() (chaos.Status, error) {
+			if broken {
+				return chaos.Status{}, errors.New("no permission")
+			}
+			return chaos.Status{}, nil
+		}}, logger)
+		require.NoError(t, err)
+
+		broken = true
+		missAndWait(m, sim.Left)
+		m.Close()
+
+		lines := log.Lines()
+		require.Len(t, lines, 2)
+		assert.Equal(t, "WARN", lines[0]["level"])
+		assert.Equal(t, "can't read the chaos status", lines[0]["msg"])
+		assert.Equal(t, "no permission", lines[0]["err"])
+		assert.Equal(t, "WARN", lines[1]["level"])
+		assert.Equal(t, "can't close the chaos", lines[1]["msg"])
+		assert.Equal(t, "the match doesn't care", lines[1]["err"])
+	})
+}
+
+func TestClose_CancelledStatusIsNoTrouble(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		engine := &fakeChaos{trigger: hang}
+		m, err := New(sim.New(1), engine, logger)
+		require.NoError(t, err)
+		engine.status = func() (chaos.Status, error) { return chaos.Status{}, context.Canceled }
+
+		missBall(m, sim.Left)
+		synctest.Wait()
+		m.Close()
+
+		assert.Empty(t, log.Find("can't read the chaos status"))
+	})
+}
+
+func TestHit_LogValue(t *testing.T) {
+	logger, log := logtest.New()
 	destroyed := chaos.Succeeded("i-1", "Terminated instance")
-	tests := map[string]struct {
-		hit  Hit
-		want string
-	}{
-		"destroyed":     {Hit{Player: sim.Left, Result: destroyed}, "left missed: Terminated instance i-1"},
-		"repeated":      {Hit{Player: sim.Right, Result: destroyed, Repeated: true}, "right missed: Terminated instance i-1 (again)"},
-		"failed":        {Hit{Player: sim.Left, Result: chaos.Failed("i-1", "access denied")}, "left missed, but chaos failed on i-1: access denied"},
-		"nothing to do": {Hit{Player: sim.Left, Result: chaos.Failed("", "no volumes left")}, "left missed, but chaos failed: no volumes left"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.hit.String())
-		})
-	}
+	destroyed.Provider = "mock"
+
+	logger.Info("hit", "", Hit{Player: sim.Left, Result: destroyed})
+	logger.Info("hit", "", Hit{Player: sim.Right, Result: destroyed, Repeated: true})
+
+	lines := log.Lines()
+	want := map[string]any{"player": "left", "provider": "mock", "target": "i-1", "success": true, "message": "Terminated instance"}
+	assert.Equal(t, want, lines[0].Attrs())
+	want["player"], want["repeated"] = "right", true
+	assert.Equal(t, want, lines[1].Attrs())
 }

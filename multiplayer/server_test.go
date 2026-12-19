@@ -3,6 +3,7 @@ package multiplayer
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/splieth/chaos-pong/chaos"
 	_ "github.com/splieth/chaos-pong/chaos/mock"
+	"github.com/splieth/chaos-pong/logging/logtest"
 	"github.com/splieth/chaos-pong/match"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/protocol/protocoltest"
@@ -27,8 +29,14 @@ import (
 // one to shut it down.
 func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websocket.Conn, stop func()) {
 	t.Helper()
+	return newServerWithLog(t, tickRate, quiet)
+}
+
+// newServerWithLog is newServer with a server that logs to logger.
+func newServerWithLog(t *testing.T, tickRate int, logger *slog.Logger) (server *Server, dial func() *websocket.Conn, stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate)
+	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate, logger)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -36,6 +44,8 @@ func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websock
 	})
 	return server, protocoltest.Server(t, server), cancel
 }
+
+var quiet = slog.New(slog.DiscardHandler)
 
 // peer speaks the protocol and remembers everything it hears.
 type peer struct {
@@ -48,7 +58,7 @@ type peer struct {
 }
 
 func newPeer(t *testing.T, ws *websocket.Conn) *peer {
-	p := &peer{Conn: protocol.NewConn(ws)}
+	p := &peer{Conn: protocol.NewConn(ws, quiet)}
 	go func() {
 		for {
 			message, err := p.Read()
@@ -206,13 +216,13 @@ func TestServer_TickRate(t *testing.T) {
 
 func TestNewServer_Invalid(t *testing.T) {
 	for _, tickRate := range []int{-1, 0, 7, 120} {
-		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate)
+		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate, quiet)
 		assert.ErrorContains(t, err, "has to divide 60")
 	}
 
 	cfg := chaos.DefaultConfig()
 	cfg.Mode = chaos.Live
-	_, err := NewServer(t.Context(), cfg, 60)
+	_, err := NewServer(t.Context(), cfg, 60, quiet)
 	assert.ErrorContains(t, err, "start with -live to allow it")
 }
 
@@ -340,10 +350,10 @@ func TestServer_MatchCannotStart(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
 		working := server.newMatch
 		attempts := 0
-		server.newMatch = func() (*match.Match, error) {
+		server.newMatch = func(logger *slog.Logger) (*match.Match, error) {
 			attempts++
 			if attempts > 10 {
-				return working() // or the test would never end
+				return working(logger) // or the test would never end
 			}
 			return nil, errors.New("no permission")
 		}
@@ -379,7 +389,7 @@ func (stubbornChaos) Close() error { return nil }
 func TestServer_NextMatchWaitsForTheChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
-		server.newMatch = func() (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}) }
+		server.newMatch = func(*slog.Logger) (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}, quiet) }
 		stays, leaves := register(t, dial), register(t, dial)
 		time.Sleep(10 * time.Second) // long enough for a miss
 		stays.received()
@@ -406,7 +416,7 @@ func withoutHits(messages []protocol.Message) []protocol.Message {
 func TestServer_ShutsDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, stop := newServer(t, 60)
-		server.newMatch = func() (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}) }
+		server.newMatch = func(*slog.Logger) (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}, quiet) }
 		left, right, silent := register(t, dial), register(t, dial), newPeer(t, dial())
 		time.Sleep(9 * time.Second) // long enough for a miss
 		start := time.Now()
@@ -428,9 +438,9 @@ func TestServer_NoNewMatchWhileShuttingDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, stop := newServer(t, 60)
 		matches := 0
-		server.newMatch = func() (*match.Match, error) {
+		server.newMatch = func(*slog.Logger) (*match.Match, error) {
 			matches++
-			return match.New(sim.New(1), nil)
+			return match.New(sim.New(1), nil, quiet)
 		}
 		register(t, dial)
 		// This one doesn't read, so it takes a while to get rid of it.
@@ -442,5 +452,121 @@ func TestServer_NoNewMatchWhileShuttingDown(t *testing.T) {
 		server.Wait()
 
 		assert.Equal(t, 1, matches)
+	})
+}
+
+// --- Logging ---
+
+func TestServer_LogsWhoPlaysWhichMatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		server, dial, stop := newServerWithLog(t, 60, logger)
+		assert.Empty(t, log.Find("stage opened")[0]["match"], "the server tries the chaos before any match")
+
+		register(t, dial)
+		register(t, dial)
+		assert.ErrorContains(t, register(t, dial).broken(), "both sides are taken")
+		time.Sleep(20 * time.Second) // nobody moves, so somebody has to miss
+		stop()
+		server.Wait()
+
+		connected, joined := log.Find("connected"), log.Find("joined")
+		require.Len(t, connected, 3)
+		require.Len(t, joined, 2)
+		left, right, third := connected[0]["conn"], connected[1]["conn"], connected[2]["conn"]
+		assert.Len(t, map[any]bool{left: true, right: true, third: true}, 3, "everybody has their own ID")
+		assert.NotEmpty(t, connected[0]["remote"])
+		assert.Equal(t, map[string]any{"conn": left, "player": "left"}, joined[0].Attrs())
+		assert.Equal(t, map[string]any{"conn": right, "player": "right"}, joined[1].Attrs())
+		assert.Equal(t, map[string]any{"conn": third}, log.Find("turned away, both sides are taken")[0].Attrs())
+
+		started := log.Find("match started")
+		require.Len(t, started, 1)
+		id := started[0]["match"]
+		assert.Regexp(t, `^[0-9a-f]{8}$`, id)
+		assert.Equal(t, map[string]any{"left": left, "right": right}, started[0]["conns"])
+
+		hits := log.Find("chaos")
+		require.NotEmpty(t, hits)
+		for _, hit := range hits {
+			assert.Equal(t, id, hit["match"])
+			assert.Contains(t, []any{"left", "right"}, hit["player"])
+		}
+		over := log.Find("match over")
+		require.Len(t, over, 1)
+		assert.Equal(t, id, over[0]["match"])
+		score := over[0]["score"].(map[string]any)
+		assert.InDelta(t, len(hits), score["left"].(float64)+score["right"].(float64), 1, "the last hit may have been cancelled")
+
+		gone := log.Find("disconnected")
+		require.Len(t, gone, 2)
+		for _, line := range gone {
+			assert.Contains(t, []any{left, right}, line["conn"])
+			assert.NotEmpty(t, line["player"])
+			assert.NotEmpty(t, line["err"])
+		}
+	})
+}
+
+func TestServer_EveryMatchHasItsOwnID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		_, dial, _ := newServerWithLog(t, 60, logger)
+		register(t, dial)
+		leaves := register(t, dial)
+
+		leaves.Close("")
+		synctest.Wait()
+		register(t, dial)
+
+		started := log.Find("match started")
+		require.Len(t, started, 2)
+		assert.NotEqual(t, started[0]["match"], started[1]["match"])
+		assert.Equal(t, started[0]["conns"].(map[string]any)["left"], started[1]["conns"].(map[string]any)["left"])
+		assert.NotEqual(t, started[0]["conns"].(map[string]any)["right"], started[1]["conns"].(map[string]any)["right"])
+	})
+}
+
+func TestServer_LogsWhyAMatchCannotStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		server, dial, _ := newServerWithLog(t, 60, logger)
+		server.newMatch = func(*slog.Logger) (*match.Match, error) {
+			return nil, errors.Join(errors.New("no permission"), errors.New("no region"))
+		}
+
+		register(t, dial)
+		register(t, dial)
+
+		lines := log.Find("the match can't start")
+		require.Len(t, lines, 2, "one line per problem")
+		assert.Equal(t, "ERROR", lines[0]["level"])
+		assert.Equal(t, "no permission", lines[0]["err"])
+		assert.Equal(t, "no region", lines[1]["err"])
+		assert.NotEmpty(t, lines[0]["match"])
+	})
+}
+
+func TestServer_LogsStrangePlayers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		_, dial, _ := newServerWithLog(t, 60, logger)
+
+		player := register(t, dial)
+		player.Send(protocol.State{})
+		stranger := newPeer(t, dial())
+		stranger.Send(protocol.Input{})
+		synctest.Wait()
+
+		unexpected := log.Find("unexpected message")
+		require.Len(t, unexpected, 1)
+		assert.Equal(t, "WARN", unexpected[0]["level"])
+		assert.Equal(t, "protocol.State", unexpected[0]["type"])
+		assert.Equal(t, "left", unexpected[0]["player"])
+		refused := log.Find("didn't register")
+		require.Len(t, refused, 1)
+		assert.Equal(t, "WARN", refused[0]["level"])
+		assert.Equal(t, "register first", refused[0]["err"])
+		assert.NotEqual(t, unexpected[0]["conn"], refused[0]["conn"])
 	})
 }
