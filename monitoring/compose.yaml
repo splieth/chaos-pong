@@ -1,0 +1,34 @@
+# Prometheus and Grafana for a second screen. The game runs on the host and
+# has to serve its metrics on port 9321:
+#
+#   make server ARGS="-metrics-addr :9321"
+#
+# The dashboard is at http://localhost:3000.
+name: chaos-pong
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway # Linux doesn't know the name
+    ports:
+      - 127.0.0.1:9090:9090
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    depends_on:
+      - prometheus
+    environment:
+      # Everybody may look, changes need the login admin/admin.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/chaos-pong.json
+    volumes:
+      - ./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/chaos-pong.yaml:ro
+      - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/chaos-pong.yaml:ro
+      - ./grafana/chaos-pong.json:/var/lib/grafana/dashboards/chaos-pong.json:ro
+    ports:
+      - 127.0.0.1:3000:3000

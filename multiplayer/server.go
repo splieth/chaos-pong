@@ -16,6 +16,7 @@ import (
 	"github.com/splieth/chaos-pong/chaos"
 	"github.com/splieth/chaos-pong/logging"
 	"github.com/splieth/chaos-pong/match"
+	"github.com/splieth/chaos-pong/metrics"
 	"github.com/splieth/chaos-pong/protocol"
 	"github.com/splieth/chaos-pong/sim"
 )
@@ -35,6 +36,7 @@ type Server struct {
 	ctx      context.Context
 	cfg      *chaos.Config
 	logger   *slog.Logger
+	metrics  *metrics.Metrics
 	newMatch func(logger *slog.Logger) (*match.Match, error)
 	tickRate int
 	running  sync.WaitGroup // requests and matches
@@ -57,8 +59,9 @@ type player struct {
 // players per second, the speed of the game stays the same.
 //
 // Every log line about a player has the ID of their connection, every line
-// about a match the ID of that match.
-func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slog.Logger) (*Server, error) {
+// about a match the ID of that match. The server counts its players and
+// matches in stats.
+func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slog.Logger, stats *metrics.Metrics) (*Server, error) {
 	if tickRate <= 0 || sim.TicksPerSecond%tickRate != 0 {
 		return nil, fmt.Errorf("tick rate %d has to divide %d", tickRate, sim.TicksPerSecond)
 	}
@@ -72,10 +75,12 @@ func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slo
 		return nil, err
 	}
 	_ = engine.Close() // every match gets its own
+	stats.Connected(0)
 	return &Server{
 		ctx:      ctx,
 		cfg:      cfg,
 		logger:   logger,
+		metrics:  stats,
 		tickRate: tickRate,
 		players:  map[sim.Side]*player{},
 		newMatch: func(logger *slog.Logger) (*match.Match, error) {
@@ -184,6 +189,7 @@ func (s *Server) join(id string, conn *protocol.Conn, logger *slog.Logger) (p *p
 		return nil, false
 	}
 	s.players[p.side] = p
+	s.metrics.Connected(len(s.players))
 	p.logger = logger.With("player", string(p.side))
 	p.logger.Info("joined")
 	conn.Send(protocol.Registered{Side: p.side, Mode: s.cfg.Mode, Infrastructure: s.cfg.Infrastructure})
@@ -206,6 +212,7 @@ func (s *Server) leave(p *player) {
 func (s *Server) remove(p *player) {
 	if s.players[p.side] == p {
 		delete(s.players, p.side)
+		s.metrics.Connected(len(s.players))
 	}
 }
 
@@ -264,10 +271,11 @@ func (s *Server) startIfReady() {
 // play runs a match until ctx is done. It only returns an error if the match
 // couldn't start.
 func (s *Server) play(ctx context.Context, left, right *player, logger *slog.Logger) error {
-	m, err := s.newMatch(logger)
+	pong, err := s.newMatch(logger)
 	if err != nil {
 		return err
 	}
+	m := s.metrics.Watch(pong)
 	// Both get the same messages in the same order.
 	send := func(message protocol.Message) {
 		left.conn.Send(message)

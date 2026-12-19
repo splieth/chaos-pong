@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 1s # the ball is fast
+
+scrape_configs:
+  - job_name: chaos-pong
+    static_configs:
+      - targets: [host.docker.internal:9321]

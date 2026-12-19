@@ -5,7 +5,7 @@ SERVER_DIR   := server
 MOTO_IMAGE   := motoserver/moto:5.2.7
 MOTO_PORT    := 5055
 
-.PHONY: all build test test-moto run client server fmt vet clean help
+.PHONY: all build test test-moto run client server dashboard dashboard-down fmt vet clean help
 
 all: test build ## Run tests and build
 
@@ -35,6 +35,15 @@ client: build-client ## Build and run the multiplayer client, flags go in ARGS
 
 server: build-server ## Build and run the multiplayer server, flags go in ARGS
 	@./$(SERVER_DIR)/$(SERVER_DIR) $(ARGS)
+
+# ── Dashboard ────────────────────────────────────────────────
+
+dashboard: ## Start Prometheus and Grafana at localhost:3000, needs Docker
+	@docker compose -f monitoring/compose.yaml up -d
+	@echo "Dashboard: http://localhost:3000, start the game with ARGS=\"-metrics-addr :9321\""
+
+dashboard-down: ## Stop Prometheus and Grafana
+	@docker compose -f monitoring/compose.yaml down
 
 # ── Quality ──────────────────────────────────────────────────
 
