@@ -27,6 +27,8 @@ type Client struct {
 	hits     []match.Hit
 	fresh    []match.Hit // not yet returned by Step
 	notice   string
+	outcome  match.Outcome
+	again    bool // asked for a rematch
 }
 
 // Join asks for a place in the match. The client lives as long as the
@@ -79,7 +81,19 @@ func (c *Client) Step(in sim.Input) []match.Hit {
 func (c *Client) View() match.View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return match.View{Field: c.playback.view(), Status: c.status, Hits: c.hits, Notice: c.notice}
+	return match.View{Field: c.playback.view(), Status: c.status, Hits: c.hits, Notice: c.notice, Outcome: c.outcome}
+}
+
+// Rematch asks the server for another match once this one is over.
+func (c *Client) Rematch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.outcome.Winner == "" || c.again {
+		return
+	}
+	c.again = true
+	c.notice = "Waiting for the other player"
+	c.conn.Send(protocol.Rematch{})
 }
 
 // listen follows the server until the connection breaks.
@@ -105,6 +119,8 @@ func (c *Client) handle(message protocol.Message) {
 		c.hits = nil
 		c.status.Players = playersFrom(message.Resources)
 		c.notice = ""
+		c.outcome = match.Outcome{}
+		c.again = false
 	case protocol.State:
 		c.playback.add(message)
 	case protocol.Hit:
@@ -118,7 +134,13 @@ func (c *Client) handle(message protocol.Message) {
 		c.logger.LogAttrs(context.Background(), level, "chaos", slog.Any("", hit))
 		c.status.Players = playersFrom(message.Resources)
 	case protocol.End:
-		c.notice = "The other player left, waiting for a new one"
+		c.outcome = match.Outcome{Winner: message.Winner, Reason: message.Reason}
+		c.again = false
+		if message.Winner != "" {
+			c.playback.catchUp() // the game stands still now
+		} else {
+			c.notice = "The other player left, waiting for a new one"
+		}
 	default:
 		c.logger.Warn("unexpected message", "type", fmt.Sprintf("%T", message))
 	}

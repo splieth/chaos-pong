@@ -1,7 +1,10 @@
 package multiplayer
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -273,5 +276,160 @@ func TestClient_LogsHits(t *testing.T) {
 		conn.Close("")
 		synctest.Wait()
 		assert.Len(t, log.Find("disconnected"), 1)
+	})
+}
+
+func TestClient_Rematch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		received := make(chan protocol.Message, 100)
+		server := make(chan *protocol.Conn, 1)
+		conn := connect(t, func(conn *protocol.Conn) {
+			defer close(received)
+			conn.Send(protocol.Registered{Side: sim.Left})
+			server <- conn
+			for {
+				message, err := conn.Read()
+				if err != nil {
+					return
+				}
+				received <- message
+			}
+		})
+		client, err := Join(conn, quiet)
+		require.NoError(t, err)
+		other := <-server
+
+		other.Send(protocol.Start{})
+		synctest.Wait()
+		client.Rematch() // too early
+		won := protocol.End{Winner: sim.Right, Reason: "Left has no infrastructure left"}
+		other.Send(won)
+		synctest.Wait()
+		assert.Equal(t, match.Outcome{Winner: sim.Right, Reason: won.Reason}, client.View().Outcome)
+		assert.Empty(t, client.View().Notice)
+
+		client.Rematch()
+		client.Rematch() // once is enough
+		assert.Equal(t, "Waiting for the other player", client.View().Notice)
+		other.Send(protocol.Start{})
+		synctest.Wait()
+		assert.False(t, client.View().Over())
+		assert.Empty(t, client.View().Notice)
+
+		other.Send(won)
+		other.Send(protocol.End{}) // and then the other one leaves
+		synctest.Wait()
+		assert.False(t, client.View().Over(), "no rematch without the other player")
+		assert.Equal(t, "The other player left, waiting for a new one", client.View().Notice)
+		client.Rematch()
+
+		conn.Close("")
+		var got []protocol.Message
+		for message := range received {
+			got = append(got, message)
+		}
+		assert.Equal(t, []protocol.Message{protocol.Register{}, protocol.Rematch{}}, got)
+	})
+}
+
+// suddenDeath gives every player a single resource, so the first miss decides
+// the match.
+func suddenDeath(server *Server) {
+	cfg := chaos.DefaultConfig()
+	cfg.Logger = quiet
+	cfg.Providers = map[string]chaos.ProviderConfig{
+		"mock": {Enabled: true, Options: map[string]string{"instances": "1", "volumes": "0", "databases": "0"}},
+	}
+	server.newMatch = func(logger *slog.Logger) (*match.Match, error) {
+		engine, err := chaos.NewEngine(context.Background(), cfg, string(sim.Left), string(sim.Right))
+		if err != nil {
+			return nil, err
+		}
+		return match.New(sim.New(1), engine, match.InfrastructureRules, logger)
+	}
+}
+
+func TestTwoClients_Rematch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		suddenDeath(server)
+		left, right := join(t, dial), join(t, dial)
+
+		play(left, right, 20*time.Second, sim.Input{}, sim.Input{})
+
+		view := left.View()
+		require.True(t, view.Over())
+		assert.Equal(t, view.Outcome, right.View().Outcome)
+		loser := view.Outcome.Winner.Other()
+		assert.Equal(t, title(loser)+" has no infrastructure left", view.Outcome.Reason)
+		assert.Equal(t, 1, view.Damage(loser))
+		field := view.Field
+		assert.Equal(t, 1, points(field.Score, view.Outcome.Winner), "the last point is on screen")
+		play(left, right, time.Second, sim.Input{Left: sim.Down}, sim.Input{Left: sim.Down})
+		assert.Equal(t, field, left.View().Field, "the game stands still")
+
+		left.Rematch()
+		play(left, right, time.Second, sim.Input{}, sim.Input{})
+		assert.True(t, left.View().Over(), "the other one has to want it too")
+		assert.Equal(t, "Waiting for the other player", left.View().Notice)
+
+		right.Rematch()
+		play(left, right, time.Second, sim.Input{}, sim.Input{})
+		for _, client := range []*Client{left, right} {
+			view := client.View()
+			assert.False(t, view.Over())
+			assert.Empty(t, view.Hits)
+			assert.Empty(t, view.Notice)
+			assert.Equal(t, map[string]chaos.Resources{
+				"left": {Total: 1, Remaining: 1}, "right": {Total: 1, Remaining: 1},
+			}, view.Status.Players)
+		}
+	})
+}
+
+func title(side sim.Side) string {
+	return strings.ToUpper(string(side[0])) + string(side[1:])
+}
+
+func points(score sim.Score, side sim.Side) int {
+	if side == sim.Left {
+		return score.Left
+	}
+	return score.Right
+}
+
+func TestClient_ShowsTheLastStateAtTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := make(chan *protocol.Conn, 1)
+		conn := connect(t, func(conn *protocol.Conn) {
+			conn.Send(protocol.Registered{Side: sim.Left})
+			server <- conn
+			for {
+				if _, err := conn.Read(); err != nil {
+					return // the client hung up
+				}
+			}
+		})
+		client, err := Join(conn, quiet)
+		require.NoError(t, err)
+		other := <-server
+
+		other.Send(protocol.Start{})
+		for tick := uint64(1); tick <= 10; tick++ {
+			state := protocol.State{Tick: tick}
+			if tick == 10 {
+				state.Score.Right = 1 // the deciding point
+			}
+			other.Send(state)
+			synctest.Wait()
+			client.Step(sim.Input{})
+		}
+		assert.Zero(t, client.View().Field.Score.Right, "a moment late")
+
+		other.Send(protocol.End{Winner: sim.Right})
+		synctest.Wait()
+		client.Step(sim.Input{})
+
+		assert.Equal(t, 1, client.View().Field.Score.Right)
 	})
 }

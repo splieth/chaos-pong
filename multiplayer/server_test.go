@@ -38,7 +38,7 @@ func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websock
 func newServerWithLog(t *testing.T, tickRate int, logger *slog.Logger) (server *Server, dial func() *websocket.Conn, stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	server, err := NewServer(ctx, chaos.DefaultConfig(), tickRate, logger, metrics.New())
+	server, err := NewServer(ctx, chaos.DefaultConfig(), match.InfrastructureRules, tickRate, logger, metrics.New())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -218,13 +218,13 @@ func TestServer_TickRate(t *testing.T) {
 
 func TestNewServer_Invalid(t *testing.T) {
 	for _, tickRate := range []int{-1, 0, 7, 120} {
-		_, err := NewServer(t.Context(), chaos.DefaultConfig(), tickRate, quiet, metrics.New())
+		_, err := NewServer(t.Context(), chaos.DefaultConfig(), match.InfrastructureRules, tickRate, quiet, metrics.New())
 		assert.ErrorContains(t, err, "has to divide 60")
 	}
 
 	cfg := chaos.DefaultConfig()
 	cfg.Mode = chaos.Live
-	_, err := NewServer(t.Context(), cfg, 60, quiet, metrics.New())
+	_, err := NewServer(t.Context(), cfg, match.InfrastructureRules, 60, quiet, metrics.New())
 	assert.ErrorContains(t, err, "start with -live to allow it")
 }
 
@@ -278,7 +278,7 @@ func TestServer_NoticesAPlayerWhoVanishes(t *testing.T) {
 		stays := register(t, dial)
 		vanishes := dial()
 		go func() {
-			_ = vanishes.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`))
+			_ = vanishes.WriteMessage(websocket.TextMessage, []byte(`{"v":2,"type":"register","data":{}}`))
 		}()
 		_, _, err := vanishes.ReadMessage()
 		require.NoError(t, err)
@@ -322,8 +322,8 @@ func TestServer_Refuses(t *testing.T) {
 		raw, want string
 		after     time.Duration
 	}{
-		"another version":     {`{"v":99,"type":"register"}`, "got 99, want 1", 0},
-		"input first":         {`{"v":1,"type":"input","data":{"move":1}}`, "register first", 0},
+		"another version":     {`{"v":99,"type":"register"}`, "got 99, want 2", 0},
+		"input first":         {`{"v":2,"type":"input","data":{"move":1}}`, "register first", 0},
 		"nothing readable":    {"hello", "register first", registerTimeout},
 		"a very long message": {strings.Repeat("a", maxMessageSize+1), "too big", 0},
 	}
@@ -391,7 +391,9 @@ func (stubbornChaos) Close() error { return nil }
 func TestServer_NextMatchWaitsForTheChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
-		server.newMatch = func(*slog.Logger) (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}, quiet) }
+		server.newMatch = func(*slog.Logger) (*match.Match, error) {
+			return match.New(sim.New(1), stubbornChaos{}, match.InfrastructureRules, quiet)
+		}
 		stays, leaves := register(t, dial), register(t, dial)
 		time.Sleep(10 * time.Second) // long enough for a miss
 		stays.received()
@@ -418,7 +420,9 @@ func withoutHits(messages []protocol.Message) []protocol.Message {
 func TestServer_ShutsDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, stop := newServer(t, 60)
-		server.newMatch = func(*slog.Logger) (*match.Match, error) { return match.New(sim.New(1), stubbornChaos{}, quiet) }
+		server.newMatch = func(*slog.Logger) (*match.Match, error) {
+			return match.New(sim.New(1), stubbornChaos{}, match.InfrastructureRules, quiet)
+		}
 		left, right, silent := register(t, dial), register(t, dial), newPeer(t, dial())
 		time.Sleep(9 * time.Second) // long enough for a miss
 		start := time.Now()
@@ -442,12 +446,12 @@ func TestServer_NoNewMatchWhileShuttingDown(t *testing.T) {
 		matches := 0
 		server.newMatch = func(*slog.Logger) (*match.Match, error) {
 			matches++
-			return match.New(sim.New(1), nil, quiet)
+			return match.New(sim.New(1), nil, match.InfrastructureRules, quiet)
 		}
 		register(t, dial)
 		// This one doesn't read, so it takes a while to get rid of it.
 		slow := dial()
-		go func() { _ = slow.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`)) }()
+		go func() { _ = slow.WriteMessage(websocket.TextMessage, []byte(`{"v":2,"type":"register","data":{}}`)) }()
 		synctest.Wait()
 
 		stop()
@@ -618,5 +622,98 @@ func TestServer_CountsPlayersAndMatches(t *testing.T) {
 		assert.Zero(t, samples[`chaos_pong_score{player="left"}`]+samples[`chaos_pong_score{player="right"}`])
 		assert.Equal(t, 20.0, samples[`chaos_pong_resources_remaining{player="left"}`]+samples[`chaos_pong_resources_remaining{player="right"}`],
 			"the next match has its own stage")
+	})
+}
+
+// --- The end of a match ---
+
+// ends returns the End messages among messages.
+func ends(messages []protocol.Message) []protocol.End {
+	var all []protocol.End
+	for _, message := range messages {
+		if end, ok := message.(protocol.End); ok {
+			all = append(all, end)
+		}
+	}
+	return all
+}
+
+func TestServer_EndsTheMatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		suddenDeath(server)
+		left, right := register(t, dial), register(t, dial)
+		left.received()
+		right.received()
+		// Before the end, so it doesn't count.
+		left.Send(protocol.Rematch{})
+		right.Send(protocol.Rematch{})
+		time.Sleep(time.Second / 2)
+		assert.Empty(t, left.received(), "no new match")
+
+		time.Sleep(20 * time.Second)
+
+		messages := left.received()
+		assert.Equal(t, messages, right.received())
+		require.Len(t, ends(messages), 1)
+		end := ends(messages)[0]
+		assert.NotEmpty(t, end.Winner)
+		assert.Equal(t, title(end.Winner.Other())+" has no infrastructure left", end.Reason)
+		hit, ok := messages[0].(protocol.Hit)
+		require.True(t, ok, "the hit decides it")
+		assert.Equal(t, end.Winner.Other(), hit.Player)
+
+		left.seen()
+		time.Sleep(time.Second)
+		assert.Empty(t, left.seen(), "nothing moves anymore")
+
+		right.Send(protocol.Rematch{})
+		time.Sleep(time.Second)
+		assert.Empty(t, left.received(), "the left one asked too early")
+
+		left.Send(protocol.Rematch{})
+		time.Sleep(time.Second)
+		full := protocol.Resources{Total: 1, Remaining: 1}
+		want := protocol.Start{Resources: map[sim.Side]protocol.Resources{sim.Left: full, sim.Right: full}}
+		assert.Equal(t, []protocol.Message{want}, left.received())
+		assert.Equal(t, []protocol.Message{want}, right.received())
+		assert.NotEmpty(t, left.seen(), "a new game")
+	})
+}
+
+func TestServer_PlayerLeavesAfterTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, dial, _ := newServer(t, 60)
+		suddenDeath(server)
+		left, right := register(t, dial), register(t, dial)
+		time.Sleep(20 * time.Second)
+		require.Len(t, ends(right.received()), 1)
+
+		left.Close("")
+
+		assert.Equal(t, []protocol.End{{}}, ends(right.received()), "called off, no rematch")
+	})
+}
+
+func TestServer_LogsTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := logtest.New()
+		server, dial, _ := newServerWithLog(t, 60, logger)
+		suddenDeath(server)
+		left, right := register(t, dial), register(t, dial)
+		time.Sleep(20 * time.Second)
+
+		left.Send(protocol.Rematch{})
+		right.Send(protocol.Rematch{})
+		time.Sleep(time.Second)
+
+		won := log.Find("match won")
+		require.Len(t, won, 1)
+		assert.NotEmpty(t, won[0]["match"])
+		over := log.Find("match over")
+		require.Len(t, over, 1)
+		assert.Equal(t, "rematch", over[0]["why"])
+		assert.Equal(t, won[0]["match"], over[0]["match"])
+		assert.Len(t, log.Find("match started"), 2)
 	})
 }

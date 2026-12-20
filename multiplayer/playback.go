@@ -55,6 +55,14 @@ func (p *playback) advance() {
 	}
 }
 
+// catchUp shows the latest state right away. Nothing comes after it.
+func (p *playback) catchUp() {
+	if len(p.states) == 0 {
+		return
+	}
+	p.states = p.states[len(p.states)-1:]
+}
+
 // view returns what is on screen. The ball doesn't fly back after a point, it
 // just appears in the center.
 func (p *playback) view() sim.View {

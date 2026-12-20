@@ -52,16 +52,18 @@ type player struct {
 	logger *slog.Logger
 	side   sim.Side
 	move   sim.Move // guarded by Server.mu
+	again  bool     // wants a rematch, guarded by Server.mu
 }
 
 // NewServer checks the config and whether the chaos can reach its resources.
-// The server runs until ctx is done. tickRate is how often it updates the
-// players per second, the speed of the game stays the same.
+// The server runs until ctx is done. The rules decide when a match is over.
+// tickRate is how often it updates the players per second, the speed of the
+// game stays the same.
 //
 // Every log line about a player has the ID of their connection, every line
 // about a match the ID of that match. The server counts its players and
 // matches in stats.
-func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slog.Logger, stats *metrics.Metrics) (*Server, error) {
+func NewServer(ctx context.Context, cfg *chaos.Config, rules match.Rules, tickRate int, logger *slog.Logger, stats *metrics.Metrics) (*Server, error) {
 	if tickRate <= 0 || sim.TicksPerSecond%tickRate != 0 {
 		return nil, fmt.Errorf("tick rate %d has to divide %d", tickRate, sim.TicksPerSecond)
 	}
@@ -88,7 +90,7 @@ func NewServer(ctx context.Context, cfg *chaos.Config, tickRate int, logger *slo
 			if err != nil {
 				return nil, err
 			}
-			return match.New(sim.New(rand.Uint64()), engine, logger)
+			return match.New(sim.New(rand.Uint64()), engine, rules, logger)
 		},
 	}, nil
 }
@@ -228,6 +230,10 @@ func (s *Server) listen(p *player) error {
 			s.mu.Lock()
 			p.move = message.Move
 			s.mu.Unlock()
+		case protocol.Rematch:
+			s.mu.Lock()
+			p.again = true
+			s.mu.Unlock()
 		default:
 			p.logger.Warn("unexpected message", "type", fmt.Sprintf("%T", message))
 		}
@@ -268,8 +274,8 @@ func (s *Server) startIfReady() {
 	})
 }
 
-// play runs a match until ctx is done. It only returns an error if the match
-// couldn't start.
+// play runs a match until ctx is done or both players want a rematch. It only
+// returns an error if the match couldn't start.
 func (s *Server) play(ctx context.Context, left, right *player, logger *slog.Logger) error {
 	pong, err := s.newMatch(logger)
 	if err != nil {
@@ -287,6 +293,12 @@ func (s *Server) play(ctx context.Context, left, right *player, logger *slog.Log
 		}
 	}
 
+	over := func(reason string) {
+		sendHits(m.Close())
+		score := m.Game.View().Score
+		logger.Info("match over", "why", reason, slog.Group("score", "left", score.Left, "right", score.Right))
+	}
+
 	logger.Info("match started", slog.Group("conns", "left", left.id, "right", right.id))
 	send(protocol.Start{Resources: resources(m.Status())})
 	ticker := time.NewTicker(time.Second / time.Duration(s.tickRate))
@@ -294,21 +306,35 @@ func (s *Server) play(ctx context.Context, left, right *player, logger *slog.Log
 	for tick := uint64(0); ; {
 		select {
 		case <-ctx.Done():
-			sendHits(m.Close())
-			score := m.Game.View().Score
-			logger.Info("match over", slog.Group("score", "left", score.Left, "right", score.Right))
+			over("a player left")
 			send(protocol.End{})
 			return nil
 		case <-ticker.C:
 		}
 
+		decided := m.Outcome().Winner != ""
 		s.mu.Lock()
 		in := sim.Input{Left: left.move, Right: right.move}
+		again := decided && left.again && right.again
 		s.mu.Unlock()
+		if again {
+			over("rematch")
+			return nil
+		}
+
 		for range sim.TicksPerSecond / s.tickRate {
 			sendHits(m.Step(in))
 			tick++
 		}
+		if decided {
+			continue // the game stands still, only the chaos comes in
+		}
 		send(stateMessage(tick, m.Game.View()))
+		if outcome := m.Outcome(); outcome.Winner != "" {
+			s.mu.Lock()
+			left.again, right.again = false, false // a rematch only counts after the End
+			s.mu.Unlock()
+			send(protocol.End{Winner: outcome.Winner, Reason: outcome.Reason})
+		}
 	}
 }

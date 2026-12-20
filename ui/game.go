@@ -12,6 +12,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/examples/resources/fonts"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 	"github.com/splieth/chaos-pong/chaos"
@@ -45,17 +46,20 @@ type Match interface {
 	// Step is called once per tick and returns the latest hits.
 	Step(in sim.Input) []match.Hit
 	View() match.View
+	// Rematch asks for another match once this one is over.
+	Rematch()
 }
 
 // Game shows a match in a window. It implements ebiten.Game.
 type Game struct {
-	match Match
-	done  <-chan struct{}
-	flash map[sim.Side]int // ticks left
+	match       Match
+	done        <-chan struct{}
+	flash       map[sim.Side]int // ticks left
+	justPressed func(ebiten.Key) bool
 
 	field, scoreboard Canvas
 	ball, left, right *ebiten.Image
-	font              font.Face
+	font, big, body   font.Face
 	panel             *panel // nil without chaos
 }
 
@@ -75,17 +79,20 @@ func New(match Match) (*Game, error) {
 	scoreboard.Color = color.Black
 
 	game := &Game{
-		match:      match,
-		flash:      map[sim.Side]int{},
-		field:      NewCanvas(geom.Vector{X: padding, Y: padding}, sim.FieldWidth, sim.FieldHeight),
-		scoreboard: scoreboard,
-		ball:       ball,
-		left:       paddleImage(sideColor(sim.Left)),
-		right:      paddleImage(sideColor(sim.Right)),
-		font:       newFace(tt, 24),
+		match:       match,
+		flash:       map[sim.Side]int{},
+		justPressed: inpututil.IsKeyJustPressed,
+		field:       NewCanvas(geom.Vector{X: padding, Y: padding}, sim.FieldWidth, sim.FieldHeight),
+		scoreboard:  scoreboard,
+		ball:        ball,
+		left:        paddleImage(sideColor(sim.Left)),
+		right:       paddleImage(sideColor(sim.Right)),
+		font:        newFace(tt, 24),
+		big:         newFace(tt, 40),
+		body:        newFace(tt, 16),
 	}
 	if match.View().Status.Mode != "" {
-		game.panel = newPanel(geom.Vector{X: screenWidth, Y: padding}, game.font, newFace(tt, 16))
+		game.panel = newPanel(geom.Vector{X: screenWidth, Y: padding}, game.font, game.body)
 	}
 	return game, nil
 }
@@ -119,7 +126,8 @@ func fitWindow(width, height, monitorWidth, monitorHeight int) (int, int) {
 	return int(float64(width) * scale), int(float64(height) * scale)
 }
 
-// Update reads the keyboard and advances the match by one tick.
+// Update reads the keyboard and advances the match by one tick. Space asks
+// for a rematch once the match is over.
 func (g *Game) Update() error {
 	select {
 	case <-g.done:
@@ -134,6 +142,9 @@ func (g *Game) Update() error {
 	}
 	for _, hit := range g.match.Step(readInput(ebiten.IsKeyPressed)) {
 		g.startFlash(hit)
+	}
+	if g.justPressed(ebiten.KeySpace) && g.match.View().Over() {
+		g.match.Rematch()
 	}
 	return nil
 }
@@ -159,7 +170,11 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	drawAt(g.field, g.ball, view.Field.Ball)
 	drawAt(g.field, g.left, view.Field.Left)
 	drawAt(g.field, g.right, view.Field.Right)
-	g.drawNotice(view.Notice)
+	if view.Over() {
+		g.drawReport(view)
+	} else {
+		g.drawNotice(view.Notice)
+	}
 	g.field.Draw(screen)
 
 	g.scoreboard.Fill()

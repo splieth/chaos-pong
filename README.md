@@ -18,6 +18,8 @@ By default that infrastructure is made up, so you can play without a cloud accou
 - Every missed ball triggers a random chaos action in the background
 - A made-up infrastructure to destroy, separate for each player or shared
 - A panel with the health of the infrastructure and the latest hits
+- Losing the match when your infrastructure is gone, with a damage report and a rematch
+- Classic rules for a match to 11 points
 - Prometheus metrics and a Grafana dashboard for a second screen
 - Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real
 - Deleting Compute Engine instances on GCP, as a dry run or for real
@@ -26,8 +28,7 @@ Nobody has pointed the cloud providers at a real account yet, see [Cloud Provide
 
 ## What Is Planned
 
-- Losing the match when your infrastructure is gone ([#47](https://github.com/splieth/chaos-pong/issues/47))
-- Power-ups, sounds and more, see the [milestones](https://github.com/splieth/chaos-pong/milestones)
+Power-ups, sounds and more, see the [milestones](https://github.com/splieth/chaos-pong/milestones).
 
 ## Prerequisites
 
@@ -54,7 +55,24 @@ make test-moto
 |--------|---------------------|
 | W / S  | Move left paddle    |
 | Up / Down | Move right paddle |
+| Space  | Rematch, once the match is over |
 | Escape | Quit                |
+
+## Winning and Losing
+
+By default you lose when your infrastructure is gone. The match ends with the hit that destroys your last resource. On a shared stage it ends when the stage is down, and whoever destroyed more of it loses. With a [`limit`](#chaos-configuration), the match also ends once the limit is reached. Then the player who lost the bigger share of their infrastructure loses, or on a shared stage the one who destroyed more. A tie goes against the player whose miss came last.
+
+The match stands still once it is decided and shows the winner with a damage report: points, destroyed resources by kind and failed chaos for both players. Misses from just before the end may still hit something and show up in the report. Press Space for a rematch, which starts a new match with all resources back.
+
+To play classic Pong instead, start with `-rules classic`. Then the first to 11 points wins, and the chaos goes on but doesn't decide anything.
+
+```bash
+make run ARGS="-rules classic"
+```
+
+The number of resources sets the length of a match. With the `mock` provider you can choose it, see [Mock Provider](#mock-provider). The cloud providers use whatever you have tagged.
+
+If nobody knows how many resources there are, for example with a mock that has none at all, the match never ends under the default rules.
 
 ## Multiplayer
 
@@ -65,14 +83,15 @@ make server
 make client ARGS="-server 192.168.1.23:4321"
 ```
 
-Without `-server`, the client looks for a server on the same computer. The first player gets the left side, the second one the right side. Both can use W / S or the arrow keys. If somebody leaves, the other one keeps their side and waits for the next player. Then a new match starts.
+Without `-server`, the client looks for a server on the same computer. The first player gets the left side, the second one the right side. Both can use W / S or the arrow keys. A rematch starts once both have pressed Space. If somebody leaves, the other one keeps their side and waits for the next player. Then a new match starts.
 
-The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config` and `-live` like the local game. The clients don't need a config or any credentials.
+The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config`, `-live` and `-rules` like the local game. The clients don't need a config or any credentials. A client only works with a server of the same version.
 
 | Server flag | Default | |
 |---|---|---|
 | `-addr` | `:4321` | Address to listen on |
 | `-tick-rate` | `60` | Updates per second, has to divide 60. Lower values save bandwidth and add some delay, the game speed stays the same. |
+| `-rules` | `infrastructure` | `classic` to play to 11 points, see [Winning and Losing](#winning-and-losing) |
 | `-metrics-addr` | off | Address for Prometheus, see [Metrics](#metrics) |
 
 There is no password and no encryption. Anybody who can reach the server can join and miss balls on purpose, so keep it in your own network, above all in live mode.
@@ -109,9 +128,9 @@ The active mode is shown at the top of the chaos panel next to the field.
 
 Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
 
-The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. The health is the share of resources that are left from the start of the match.
+The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. The health is the share of resources that are left from the start of the match. In a dry run, every resource that would have been destroyed counts as gone, so you can lose a match without losing anything real.
 
-With a `limit`, the match stops destroying things once it has hit that many resources. Later misses are logged as failed. A failed action counts too if it got as far as picking a resource, because after a timeout nobody knows whether that resource survived.
+With a `limit`, the match stops destroying things once it has hit that many resources. Under the default rules that ends the match, see [Winning and Losing](#winning-and-losing). Under classic rules, later misses are logged as failed. A failed action counts too if it got as far as picking a resource, because after a timeout nobody knows whether that resource survived.
 
 Every hit also goes to the log, see [Logging](#logging).
 
@@ -285,7 +304,7 @@ curl localhost:9321/metrics
 
 `player` is `left` or `right`. `result` is `success`, `failure` or `repeated`. A repeated action hit a resource that an earlier one had already destroyed, so it does no new damage. A miss gets rejected when the match has reached its `limit` or when too much chaos is waiting already.
 
-The score and the resources keep their last values after a match and start over with the next one. If the engine can't count the resources, their metrics disappear until it can again.
+The score and the resources keep their last values after a match and start over with the next one. If the engine can't count the resources, their metrics disappear until it can again. In a dry run, the remaining resources and the health drop as if the actions had been real, like in the game.
 
 The endpoint has no password. `:9321` is open to your whole network, `127.0.0.1:9321` only to your own computer.
 
@@ -311,6 +330,8 @@ Every chaos event gets one line. If it failed, the line is a warning:
 ```
 time=2026-12-19T04:49:04.219+01:00 level=INFO msg=chaos match=74d2f768 mode=simulation event=miss-1 player=right provider=mock action=database-drop target=db-0b4dbb029bd542edf success=true message="Dropped database" duration=3.125µs
 ```
+
+When a match is decided, a `match won` line names the winner and the reason.
 
 The server gives every match and every connection an ID. Lines about a match have a `match` field, lines about a player a `conn` field, and `match started` says which connections play against each other. The local game has only one match, so it leaves the ID out.
 

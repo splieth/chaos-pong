@@ -40,20 +40,27 @@ func (h Hit) LogValue() slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
+// destroys reports whether the hit took out a resource. A dry run counts as if
+// it were real.
+func (h Hit) destroys() bool { return h.Result.Success && !h.Repeated }
+
 // View is everything there is to show of a match, wherever it is played.
 type View struct {
-	Field  sim.View
-	Status chaos.Status // the mode is empty without chaos
-	Hits   []Hit        // oldest first
-	Notice string       // tells the players why nothing happens
+	Field   sim.View
+	Status  chaos.Status // the mode is empty without chaos
+	Hits    []Hit        // oldest first
+	Notice  string       // tells the players why nothing happens
+	Outcome Outcome
 }
 
-// Damage is the number of resources a player has destroyed by missing balls. A
-// dry run counts as if it were real.
+// Over reports whether the match has a winner.
+func (v View) Over() bool { return v.Outcome.Winner != "" }
+
+// Damage is the number of resources a player has destroyed by missing balls.
 func (v View) Damage(player sim.Side) int {
 	damage := 0
 	for _, hit := range v.Hits {
-		if hit.Player == player && hit.Result.Success && !hit.Repeated {
+		if hit.Player == player && hit.destroys() {
 			damage++
 		}
 	}
@@ -69,6 +76,8 @@ type Match struct {
 	hits      []Hit // all of them, oldest first
 	destroyed map[resource]bool
 	misses    int
+	rules     Rules
+	outcome   Outcome
 
 	engine  Chaos
 	logger  *slog.Logger
@@ -96,12 +105,13 @@ type resource struct {
 // consequences. Every match needs a new game and a new engine. The match
 // closes the engine when it is over, or right away if it can't start.
 //
-// The engine logs its results itself. The logger is for what goes wrong
-// around it.
-func New(game *sim.Game, engine Chaos, logger *slog.Logger) (*Match, error) {
+// The engine logs its results itself. The logger is for the winner and for
+// what goes wrong around the engine.
+func New(game *sim.Game, engine Chaos, rules Rules, logger *slog.Logger) (*Match, error) {
 	m := &Match{
 		Game:      game,
 		destroyed: map[resource]bool{},
+		rules:     rules,
 		logger:    logger,
 	}
 	if engine == nil {
@@ -144,9 +154,14 @@ func (m *Match) work(ctx context.Context, status chaos.Status, queue <-chan miss
 }
 
 // Step advances the game by one tick and returns the hits that came in since
-// the last one. It never waits for the chaos.
+// the last one. It never waits for the chaos. Once the match is over, the game
+// stands still, but the chaos of earlier misses still comes in.
 func (m *Match) Step(in sim.Input) []Hit {
-	missed := m.Game.Step(in).Missed
+	var missed sim.Side
+	if m.outcome.Winner == "" {
+		missed = m.Game.Step(in).Missed
+		m.countPoints()
+	}
 	if m.queue == nil {
 		return nil
 	}
@@ -169,8 +184,7 @@ func (m *Match) Step(in sim.Input) []Hit {
 	for {
 		select {
 		case report := <-m.reports:
-			m.status = report.status
-			m.record(report.hit)
+			m.update(report)
 		default:
 			return m.hits[seen:]
 		}
@@ -178,15 +192,18 @@ func (m *Match) Step(in sim.Input) []Hit {
 }
 
 // Status is the infrastructure after the latest hit. Its mode is empty in a
-// match without chaos.
+// match without chaos. Destroyed resources count as gone, even in a dry run.
 func (m *Match) Status() chaos.Status { return m.status }
+
+// Outcome says who won. The winner is empty while the match goes on.
+func (m *Match) Outcome() Outcome { return m.outcome }
 
 // Hits returns all hits of the match, oldest first.
 func (m *Match) Hits() []Hit { return m.hits }
 
 // View returns the current state of the match.
 func (m *Match) View() View {
-	return View{Field: m.Game.View(), Status: m.status, Hits: m.hits}
+	return View{Field: m.Game.View(), Status: m.status, Hits: m.hits, Outcome: m.outcome}
 }
 
 // Close cancels the remaining chaos, waits for the worker, closes the engine
@@ -201,14 +218,41 @@ func (m *Match) Close() []Hit {
 
 	seen := len(m.hits)
 	for report := range m.reports {
-		m.status = report.status
-		m.record(report.hit)
+		m.update(report)
 	}
 	m.queue = nil
 	if err := m.engine.Close(); err != nil {
 		m.logger.Warn("can't close the chaos", "err", err)
 	}
 	return m.hits[seen:]
+}
+
+func (m *Match) update(report report) {
+	m.record(report.hit)
+	m.status = m.counted(report.status)
+	m.judge(report.hit)
+}
+
+// counted takes the destroyed resources off the status. A dry run leaves them
+// alone and a cloud may list them for a while.
+func (m *Match) counted(status chaos.Status) chaos.Status {
+	if status.Players == nil {
+		return status
+	}
+	shared := status.Infrastructure == chaos.Shared
+	players := make(map[string]chaos.Resources, len(status.Players))
+	for player, resources := range status.Players {
+		destroyed := 0
+		for _, hit := range m.hits {
+			if hit.destroys() && (shared || string(hit.Player) == player) {
+				destroyed++
+			}
+		}
+		resources.Remaining = max(0, min(resources.Remaining, resources.Total-destroyed))
+		players[player] = resources
+	}
+	status.Players = players
+	return status
 }
 
 // record adds a hit to the match and checks if the resource was gone already.
@@ -219,4 +263,27 @@ func (m *Match) record(hit Hit) {
 		m.destroyed[target] = true
 	}
 	m.hits = append(m.hits, hit)
+}
+
+// Tally is what a player's misses did to the infrastructure.
+type Tally struct {
+	Destroyed int
+	Failed    int            // actions that didn't work or never ran
+	Kinds     map[string]int // destroyed resources by the message of their action
+}
+
+// Tally counts the hits of one player.
+func (v View) Tally(player sim.Side) Tally {
+	tally := Tally{Kinds: map[string]int{}}
+	for _, hit := range v.Hits {
+		switch {
+		case hit.Player != player:
+		case hit.destroys():
+			tally.Destroyed++
+			tally.Kinds[hit.Result.Message]++
+		case !hit.Result.Success:
+			tally.Failed++
+		}
+	}
+	return tally
 }

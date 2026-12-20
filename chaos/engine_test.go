@@ -465,6 +465,29 @@ func TestTrigger_Limit(t *testing.T) {
 	assert.Equal(t, over, trigger("4", "mario"))
 	assert.Equal(t, "i-1", trigger("1", "mario").Target, "old results are still there")
 	assert.Equal(t, 3, calls)
+	status, err := engine.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, status.Limit)
+	assert.Equal(t, 2, status.Used)
+	assert.True(t, status.LimitReached())
+}
+
+func TestStatus_LimitReached(t *testing.T) {
+	tests := map[string]struct {
+		limit, used int
+		want        bool
+	}{
+		"no limit":  {0, 5, false},
+		"some left": {3, 2, false},
+		"used up":   {3, 3, true},
+		"used more": {3, 4, true},
+		"none used": {1, 0, false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, Status{Limit: tt.limit, Used: tt.used}.LimitReached())
+		})
+	}
 }
 
 func TestTrigger_NoLimitByDefault(t *testing.T) {

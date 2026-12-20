@@ -51,7 +51,7 @@ var quiet = slog.New(slog.DiscardHandler)
 
 func newMatch(t *testing.T, engine Chaos) *Match {
 	t.Helper()
-	m, err := New(sim.New(1), engine, quiet)
+	m, err := New(sim.New(1), engine, InfrastructureRules, quiet)
 	require.NoError(t, err)
 	return m
 }
@@ -68,9 +68,10 @@ func hang(ctx context.Context, _ chaos.Event) chaos.Result {
 }
 
 // missBall plays until side misses the ball and returns all hits on the way.
+// It gives up once the match is over.
 func missBall(m *Match, side sim.Side) []Hit {
 	var hits []Hit
-	for before := m.Game.Score; m.Game.Score == before; {
+	for before := m.Game.Score; m.Game.Score == before && !m.View().Over(); {
 		if side == sim.Left {
 			m.Game.Ball.Pos, m.Game.Ball.Dir = geom.Vector{X: 1, Y: 300}, geom.Vector{X: -1}
 		} else {
@@ -222,7 +223,7 @@ func TestNew_StatusFails(t *testing.T) {
 		return chaos.Status{}, errors.New("no permission")
 	}}
 
-	_, err := New(sim.New(1), engine, quiet)
+	_, err := New(sim.New(1), engine, InfrastructureRules, quiet)
 
 	assert.ErrorContains(t, err, "no permission")
 	assert.Equal(t, 1, engine.closed)
@@ -288,20 +289,22 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 		m := newMatch(t, engine)
 		defer m.Close()
 
-		for range total {
+		for !m.View().Over() {
 			missAndWait(m, sim.Left)
 			missAndWait(m, sim.Right)
 		}
 
-		assert.Equal(t, total, m.View().Damage(sim.Left)+m.View().Damage(sim.Right))
+		assert.Equal(t, total/2, m.View().Damage(sim.Left))
+		assert.Equal(t, total/2, m.View().Damage(sim.Right))
 		assert.Zero(t, m.Status().Players[string(sim.Left)].Remaining)
+		assert.Equal(t, Outcome{Winner: sim.Left, Reason: "The stage is down, right destroyed the last of it"}, m.Outcome())
 	})
 }
 
 func TestStep_LogsWhatTheEngineNeverSees(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
-		m, err := New(sim.New(1), &fakeChaos{trigger: hang}, logger)
+		m, err := New(sim.New(1), &fakeChaos{trigger: hang}, InfrastructureRules, logger)
 		require.NoError(t, err)
 		defer m.Close()
 
@@ -332,7 +335,7 @@ func TestMatch_LogsTroubleWithTheChaos(t *testing.T) {
 				return chaos.Status{}, errors.New("no permission")
 			}
 			return chaos.Status{}, nil
-		}}, logger)
+		}}, InfrastructureRules, logger)
 		require.NoError(t, err)
 
 		broken = true
@@ -354,7 +357,7 @@ func TestClose_CancelledStatusIsNoTrouble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
 		engine := &fakeChaos{trigger: hang}
-		m, err := New(sim.New(1), engine, logger)
+		m, err := New(sim.New(1), engine, InfrastructureRules, logger)
 		require.NoError(t, err)
 		engine.status = func() (chaos.Status, error) { return chaos.Status{}, context.Canceled }
 
@@ -379,4 +382,20 @@ func TestHit_LogValue(t *testing.T) {
 	assert.Equal(t, want, lines[0].Attrs())
 	want["player"], want["repeated"] = "right", true
 	assert.Equal(t, want, lines[1].Attrs())
+}
+
+func TestView_Tally(t *testing.T) {
+	terminated := chaos.Succeeded("i-1", "Terminated instance")
+	view := View{Hits: []Hit{
+		{Player: sim.Left, Result: terminated},
+		{Player: sim.Left, Result: chaos.Succeeded("i-2", "Terminated instance")},
+		{Player: sim.Left, Result: chaos.Succeeded("vol-1", "Destroyed volume")},
+		{Player: sim.Left, Result: terminated, Repeated: true},
+		{Player: sim.Left, Result: chaos.Failed("", "too much chaos at once")},
+		{Player: sim.Right, Result: chaos.Failed("i-3", "timeout")},
+	}}
+
+	assert.Equal(t, Tally{Destroyed: 3, Failed: 1, Kinds: map[string]int{"Terminated instance": 2, "Destroyed volume": 1}}, view.Tally(sim.Left))
+	assert.Equal(t, Tally{Failed: 1, Kinds: map[string]int{}}, view.Tally(sim.Right))
+	assert.Equal(t, 3, view.Damage(sim.Left), "the same as the tally")
 }

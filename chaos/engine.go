@@ -25,6 +25,14 @@ type Status struct {
 	// Players maps each player to what is left of their resources. On shared
 	// infrastructure everybody has the same ones.
 	Players map[string]Resources
+	// Limit is the number of resources the match may destroy, 0 means no
+	// limit. Used counts the actions that count towards it.
+	Limit, Used int
+}
+
+// LimitReached reports whether the match may destroy anything else.
+func (s Status) LimitReached() bool {
+	return s.Limit > 0 && s.Used >= s.Limit
 }
 
 // Engine runs the chaos for one match. It is safe for concurrent use.
@@ -280,7 +288,11 @@ func (e *Engine) Status(ctx context.Context) (Status, error) {
 		Mode:           e.mode,
 		Infrastructure: e.infrastructure,
 		Players:        map[string]Resources{},
+		Limit:          e.limit,
 	}
+	e.mu.Lock()
+	status.Used = e.used
+	e.mu.Unlock()
 	counted := map[*scope]Resources{}
 	for player, scope := range e.players {
 		resources, ok := counted[scope]

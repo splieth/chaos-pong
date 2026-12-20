@@ -107,3 +107,20 @@ func TestPlayback_IgnoresOldStates(t *testing.T) {
 	p.add(at(3))
 	assert.Len(t, p.states, 1)
 }
+
+func TestPlayback_CatchUp(t *testing.T) {
+	var p playback
+	p.catchUp() // nothing to show yet
+	assert.Equal(t, sim.New(0).View(), p.view())
+
+	for tick := uint64(1); tick <= 10; tick++ {
+		p.add(at(tick))
+		p.advance()
+	}
+	assert.Less(t, p.view().Ball.X, 10.0, "a moment late")
+
+	p.catchUp()
+	assert.Equal(t, geom.Vector{X: 10, Y: 10}, p.view().Ball)
+	p.advance()
+	assert.Equal(t, geom.Vector{X: 10, Y: 10}, p.view().Ball, "it stays there")
+}
