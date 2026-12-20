@@ -35,9 +35,10 @@ var examples = map[string]struct {
 			Left:  Point{Y: 3},
 			Right: Point{X: 1155, Y: 4},
 			Score: Score{Left: 5, Right: 6},
+			Level: 2,
 		},
 		`{"v":2,"type":"state","data":{"tick":42,"ball":{"x":1.5,"y":2},"left":{"x":0,"y":3},
-			"right":{"x":1155,"y":4},"score":{"left":5,"right":6}}}`,
+			"right":{"x":1155,"y":4},"score":{"left":5,"right":6},"level":2}}`,
 	},
 	"hit": {
 		Hit{

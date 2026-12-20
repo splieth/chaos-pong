@@ -47,6 +47,7 @@ type Metrics struct {
 	points    *prometheus.CounterVec
 	score     *prometheus.GaugeVec
 	ballSpeed prometheus.Gauge
+	level     prometheus.Gauge
 
 	info      *prometheus.GaugeVec
 	actions   *prometheus.CounterVec
@@ -79,6 +80,7 @@ func New() *Metrics {
 		points:    add.NewCounterVec(counter("points_total", "Points scored, by the player who scored."), player),
 		score:     add.NewGaugeVec(gauge("score", "Score of the latest match."), player),
 		ballSpeed: add.NewGauge(gauge("ball_speed", "Speed of the ball in field units per second, 0 without a match.")),
+		level:     add.NewGauge(gauge("level", "Level of the match, 0 without a match.")),
 
 		info: add.NewGaugeVec(gauge("chaos_info", "Always 1, the labels describe the chaos of the latest match."),
 			[]string{"mode", "infrastructure"}),
@@ -194,6 +196,7 @@ func (w *Match) Close() []match.Hit {
 	w.record(hits)
 	w.metrics.running.Dec()
 	w.metrics.ballSpeed.Set(0)
+	w.metrics.level.Set(0)
 	return hits
 }
 
@@ -207,6 +210,7 @@ func (w *Match) record(hits []match.Hit) {
 	}
 	w.score = score
 	m.ballSpeed.Set(w.Game.Ball.Speed * sim.TicksPerSecond)
+	m.level.Set(float64(w.Game.Level()))
 
 	for _, hit := range hits {
 		m.count(hit)

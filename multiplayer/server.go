@@ -63,7 +63,7 @@ type player struct {
 // Every log line about a player has the ID of their connection, every line
 // about a match the ID of that match. The server counts its players and
 // matches in stats.
-func NewServer(ctx context.Context, cfg *chaos.Config, rules match.Rules, tickRate int, logger *slog.Logger, stats *metrics.Metrics) (*Server, error) {
+func NewServer(ctx context.Context, cfg *chaos.Config, rules match.Rules, levels sim.Levels, tickRate int, logger *slog.Logger, stats *metrics.Metrics) (*Server, error) {
 	if tickRate <= 0 || sim.TicksPerSecond%tickRate != 0 {
 		return nil, fmt.Errorf("tick rate %d has to divide %d", tickRate, sim.TicksPerSecond)
 	}
@@ -90,7 +90,7 @@ func NewServer(ctx context.Context, cfg *chaos.Config, rules match.Rules, tickRa
 			if err != nil {
 				return nil, err
 			}
-			return match.New(sim.New(rand.Uint64()), engine, rules, logger)
+			return match.New(sim.New(rand.Uint64(), levels), engine, rules, logger)
 		},
 	}, nil
 }

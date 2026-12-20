@@ -22,6 +22,7 @@ func main() {
 	configPath := flag.String("config", "", "path to the chaos config (default \""+chaos.DefaultConfigPath+"\" if it exists)")
 	live := flag.Bool("live", false, "allow mode live, which destroys real resources")
 	rules := match.RulesFlag(flag.CommandLine)
+	levels := sim.LevelFlags(flag.CommandLine)
 	metricsAddr := metrics.Flag(flag.CommandLine)
 	logs := logging.Flags(flag.CommandLine)
 	flag.Parse()
@@ -47,7 +48,7 @@ func main() {
 		if err != nil {
 			return nil, err
 		}
-		pong, err := match.New(sim.New(rand.Uint64()), engine, *rules, logger)
+		pong, err := match.New(sim.New(rand.Uint64(), *levels), engine, *rules, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -60,7 +61,7 @@ func main() {
 	if err != nil {
 		logging.Fatal(logger, "the game can't start", err)
 	}
-	logger.Info("the game starts", "rules", string(*rules), "chaos", cfg)
+	logger.Info("the game starts", "rules", string(*rules), "levels", *levels, "chaos", cfg)
 
 	err = game.Run(ctx)
 	series.Close()

@@ -67,17 +67,19 @@ type Game struct {
 	Score       Score
 
 	serveIn int // ticks until the ball moves again
+	levels  Levels
 	rng     *rand.Rand
 }
 
 // New starts a match. On the same CPU architecture, the same seed and the same
 // inputs always lead to the same match.
-func New(seed uint64) *Game {
+func New(seed uint64, levels Levels) *Game {
 	return &Game{
-		Ball:  newBall(),
-		Left:  newPaddle(0),
-		Right: newPaddle(FieldWidth - PaddleWidth),
-		rng:   rand.New(rand.NewPCG(seed, 0)),
+		Ball:   newBall(),
+		Left:   newPaddle(0),
+		Right:  newPaddle(FieldWidth - PaddleWidth),
+		rng:    rand.New(rand.NewPCG(seed, 0)),
+		levels: levels,
 	}
 }
 
@@ -85,11 +87,17 @@ func New(seed uint64) *Game {
 type View struct {
 	Ball, Left, Right geom.Vector
 	Score             Score
+	Level             int
 }
 
-// View returns the current positions and the score.
+// View returns the current positions, the score and the level.
 func (g *Game) View() View {
-	return View{Ball: g.Ball.Pos, Left: g.Left.Pos, Right: g.Right.Pos, Score: g.Score}
+	return View{Ball: g.Ball.Pos, Left: g.Left.Pos, Right: g.Right.Pos, Score: g.Score, Level: g.Level()}
+}
+
+// Level starts at 1 and goes up with the points of both players.
+func (g *Game) Level() int {
+	return g.levels.level(g.Score.Left + g.Score.Right)
 }
 
 // Step advances the match by one tick. The paddles keep moving while the
@@ -115,12 +123,12 @@ func (g *Game) Step(in Input) Events {
 	return Events{}
 }
 
-// serve puts the ball back to the center at its initial speed, where it
+// serve puts the ball back to the center at the speed of the level, where it
 // waits for a moment.
 func (g *Game) serve() {
 	g.serveIn = serveDelay
 	g.Ball.Pos = center
-	g.Ball.Speed = initialBallSpeed
+	g.Ball.Speed = serveSpeed(g.Level())
 }
 
 var center = geom.Vector{X: FieldWidth / 2, Y: FieldHeight / 2}

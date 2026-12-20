@@ -52,7 +52,7 @@ func (g *Game) bounceOffWall() wall {
 }
 
 // bounceOffPaddle handles the paddle the ball is heading for. The new angle
-// is slightly random and the ball gets faster.
+// is slightly random and the ball gets faster, more so at a higher level.
 func (g *Game) bounceOffPaddle() {
 	paddle := g.Left
 	reached := g.Ball.Pos.X <= paddle.Pos.X+paddle.Width
@@ -68,5 +68,5 @@ func (g *Game) bounceOffPaddle() {
 	}
 	g.Ball.Dir.InvertX()
 	g.Ball.Dir.Randomize(g.rng)
-	g.Ball.Speed++
+	g.Ball.Speed += hitSpeed(g.Level())
 }

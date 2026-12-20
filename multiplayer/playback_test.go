@@ -72,10 +72,21 @@ func TestPlayback_BetweenTwoStates(t *testing.T) {
 	assert.Equal(t, sim.Score{Right: 1}, p.view().Score)
 }
 
+func TestPlayback_Level(t *testing.T) {
+	a, b := at(10), at(20)
+	a.Level, b.Level = 1, 2
+
+	p := playback{states: []protocol.State{a, b}, now: 15}
+	assert.Equal(t, 1, p.view().Level)
+
+	p.now = 20
+	assert.Equal(t, 2, p.view().Level)
+}
+
 func TestPlayback_StopsAtTheLatestState(t *testing.T) {
 	var p playback
 	p.advance()
-	assert.Equal(t, sim.New(0).View(), p.view(), "nothing arrived yet")
+	assert.Equal(t, sim.New(0, sim.Levels{}).View(), p.view(), "nothing arrived yet")
 
 	p.add(at(1))
 	p.advance()
@@ -111,7 +122,7 @@ func TestPlayback_IgnoresOldStates(t *testing.T) {
 func TestPlayback_CatchUp(t *testing.T) {
 	var p playback
 	p.catchUp() // nothing to show yet
-	assert.Equal(t, sim.New(0).View(), p.view())
+	assert.Equal(t, sim.New(0, sim.Levels{}).View(), p.view())
 
 	for tick := uint64(1); tick <= 10; tick++ {
 		p.add(at(tick))

@@ -68,7 +68,7 @@ func resources(left, right chaos.Resources) chaos.Status {
 
 func watch(t *testing.T, m *Metrics, engine match.Chaos) *Match {
 	t.Helper()
-	pong, err := match.New(sim.New(1), engine, match.InfrastructureRules, quiet)
+	pong, err := match.New(sim.New(1, sim.Levels{}), engine, match.InfrastructureRules, quiet)
 	require.NoError(t, err)
 	return m.Watch(pong)
 }
@@ -108,6 +108,7 @@ func TestNew_StartsAtZero(t *testing.T) {
 		`chaos_pong_matches_started_total`:                0,
 		`chaos_pong_matches_running`:                      0,
 		`chaos_pong_ball_speed`:                           0,
+		`chaos_pong_level`:                                0,
 		`chaos_pong_points_total{player="left"}`:          0,
 		`chaos_pong_points_total{player="right"}`:         0,
 		`chaos_pong_score{player="left"}`:                 0,
@@ -180,6 +181,22 @@ func TestStep_FollowsTheBall(t *testing.T) {
 	assert.Zero(t, scrape(t, m)[`chaos_pong_ball_speed`])
 	w.Step(sim.Input{})
 	assert.Zero(t, scrape(t, m)[`chaos_pong_ball_speed`], "a closed match doesn't count any more")
+}
+
+func TestStep_FollowsTheLevel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := New()
+		pong, err := match.New(sim.New(1, sim.Levels{Max: 3, Points: 1}), nil, match.InfrastructureRules, quiet)
+		require.NoError(t, err)
+		w := m.Watch(pong)
+		assert.Equal(t, 1.0, scrape(t, m)[`chaos_pong_level`])
+
+		miss(w, sim.Left)
+		assert.Equal(t, 2.0, scrape(t, m)[`chaos_pong_level`])
+
+		w.Close()
+		assert.Zero(t, scrape(t, m)[`chaos_pong_level`])
+	})
 }
 
 func TestStep_CountsChaos(t *testing.T) {

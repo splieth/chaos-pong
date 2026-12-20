@@ -179,6 +179,7 @@ func (g *Game) Draw(screen *ebiten.Image) {
 
 	g.scoreboard.Fill()
 	g.drawScore(view.Field.Score)
+	g.drawLevel(view.Field.Level)
 	g.scoreboard.Draw(screen)
 
 	if g.panel != nil {
@@ -208,6 +209,22 @@ func (g *Game) drawScore(score sim.Score) {
 	s := fmt.Sprintf("%d:%d", score.Left, score.Right)
 	x := int(g.scoreboard.Width)/2 - 2*len(s)
 	text.Draw(g.scoreboard.Image, s, g.font, x, 25, color.White)
+}
+
+// drawLevel shows the level on the right of the scoreboard.
+func (g *Game) drawLevel(level int) {
+	s := levelText(level)
+	x := int(g.scoreboard.Width) - font.MeasureString(g.font, s).Ceil() - 10
+	text.Draw(g.scoreboard.Image, s, g.font, x, 25, yellow)
+}
+
+// levelText is empty until the level has gone up, so without levels there is
+// nothing to see.
+func levelText(level int) string {
+	if level <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("Level %d", level)
 }
 
 // drawNotice writes across the upper part of the field, above the waiting ball.

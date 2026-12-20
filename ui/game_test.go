@@ -14,6 +14,7 @@ import (
 	"github.com/splieth/chaos-pong/sim"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/image/font"
 )
 
 // played is a match on this computer that counts the requests for a rematch.
@@ -27,7 +28,7 @@ func (p *played) Rematch() { p.rematches++ }
 // quietMatch is a match without chaos.
 func quietMatch(t *testing.T) *played {
 	t.Helper()
-	m, err := match.New(sim.New(1), nil, match.InfrastructureRules, slog.New(slog.DiscardHandler))
+	m, err := match.New(sim.New(1, sim.Levels{}), nil, match.InfrastructureRules, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	return &played{Match: m}
 }
@@ -38,7 +39,7 @@ func mockMatch(t *testing.T, infrastructure chaos.Infrastructure) *played {
 	cfg.Infrastructure = infrastructure
 	engine, err := chaos.NewEngine(context.Background(), cfg, string(sim.Left), string(sim.Right))
 	require.NoError(t, err)
-	m, err := match.New(sim.New(1), engine, match.InfrastructureRules, slog.New(slog.DiscardHandler))
+	m, err := match.New(sim.New(1, sim.Levels{}), engine, match.InfrastructureRules, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	t.Cleanup(func() { m.Close() })
 	return &played{Match: m}
@@ -256,4 +257,26 @@ func TestReportRows(t *testing.T) {
 		{label: "Chaos failed", right: 1},
 	}, reportRows(view))
 	assert.Len(t, reportRows(overView(reportKinds+3, "")), reportKinds+3, "cut off")
+}
+
+func TestDraw_Level(t *testing.T) {
+	for _, level := range []int{0, 1, 2, 10} {
+		view := overView(0, "")
+		view.Outcome = match.Outcome{}
+		view.Field.Level = level
+		game, err := New(&finished{view: view})
+		require.NoError(t, err)
+
+		assert.NotPanics(t, func() { game.Draw(ebiten.NewImage(game.Layout(0, 0))) })
+	}
+	game, err := New(quietMatch(t))
+	require.NoError(t, err)
+	width := font.MeasureString(game.font, levelText(99)).Ceil()
+	assert.Less(t, width, sim.FieldWidth/2-100, "it stays clear of the score")
+}
+
+func TestLevelText(t *testing.T) {
+	assert.Empty(t, levelText(0))
+	assert.Empty(t, levelText(1), "nothing to see without levels")
+	assert.Equal(t, "Level 2", levelText(2))
 }

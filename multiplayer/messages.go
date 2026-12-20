@@ -14,6 +14,7 @@ func stateMessage(tick uint64, view sim.View) protocol.State {
 		Left:  protocol.Point(view.Left),
 		Right: protocol.Point(view.Right),
 		Score: protocol.Score(view.Score),
+		Level: view.Level,
 	}
 }
 

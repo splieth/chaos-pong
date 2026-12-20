@@ -39,14 +39,15 @@ type Start struct {
 	Resources map[sim.Side]Resources `json:"resources,omitempty"` // what is at stake
 }
 
-// State is everything that moves, plus the score. Tick counts the steps of the
-// simulation since the start.
+// State is everything that moves, plus the score and the level. Tick counts
+// the steps of the simulation since the start.
 type State struct {
 	Tick  uint64 `json:"tick"`
 	Ball  Point  `json:"ball"`
 	Left  Point  `json:"left"`
 	Right Point  `json:"right"`
 	Score Score  `json:"score"`
+	Level int    `json:"level"`
 }
 
 // Hit is the chaos after a missed ball.

@@ -38,7 +38,7 @@ func newServer(t *testing.T, tickRate int) (server *Server, dial func() *websock
 func newServerWithLog(t *testing.T, tickRate int, logger *slog.Logger) (server *Server, dial func() *websocket.Conn, stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	server, err := NewServer(ctx, chaos.DefaultConfig(), match.InfrastructureRules, tickRate, logger, metrics.New())
+	server, err := NewServer(ctx, chaos.DefaultConfig(), match.InfrastructureRules, sim.Levels{}, tickRate, logger, metrics.New())
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -218,17 +218,28 @@ func TestServer_TickRate(t *testing.T) {
 
 func TestNewServer_Invalid(t *testing.T) {
 	for _, tickRate := range []int{-1, 0, 7, 120} {
-		_, err := NewServer(t.Context(), chaos.DefaultConfig(), match.InfrastructureRules, tickRate, quiet, metrics.New())
+		_, err := NewServer(t.Context(), chaos.DefaultConfig(), match.InfrastructureRules, sim.Levels{}, tickRate, quiet, metrics.New())
 		assert.ErrorContains(t, err, "has to divide 60")
 	}
 
 	cfg := chaos.DefaultConfig()
 	cfg.Mode = chaos.Live
-	_, err := NewServer(t.Context(), cfg, match.InfrastructureRules, 60, quiet, metrics.New())
+	_, err := NewServer(t.Context(), cfg, match.InfrastructureRules, sim.Levels{}, 60, quiet, metrics.New())
 	assert.ErrorContains(t, err, "start with -live to allow it")
 }
 
 // --- Coming and going ---
+
+func TestNewServer_Levels(t *testing.T) {
+	server, err := NewServer(t.Context(), chaos.DefaultConfig(), match.InfrastructureRules, sim.Levels{Max: 3, Points: 1}, 60, quiet, metrics.New())
+	require.NoError(t, err)
+	m, err := server.newMatch(quiet)
+	require.NoError(t, err)
+	defer m.Close()
+
+	m.Game.Score = sim.Score{Left: 1}
+	assert.Equal(t, 2, m.Game.Level())
+}
 
 func TestServer_TurnsAwayTheThirdPlayer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -392,7 +403,7 @@ func TestServer_NextMatchWaitsForTheChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
 		server.newMatch = func(*slog.Logger) (*match.Match, error) {
-			return match.New(sim.New(1), stubbornChaos{}, match.InfrastructureRules, quiet)
+			return match.New(sim.New(1, sim.Levels{}), stubbornChaos{}, match.InfrastructureRules, quiet)
 		}
 		stays, leaves := register(t, dial), register(t, dial)
 		time.Sleep(10 * time.Second) // long enough for a miss
@@ -421,7 +432,7 @@ func TestServer_ShutsDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, stop := newServer(t, 60)
 		server.newMatch = func(*slog.Logger) (*match.Match, error) {
-			return match.New(sim.New(1), stubbornChaos{}, match.InfrastructureRules, quiet)
+			return match.New(sim.New(1, sim.Levels{}), stubbornChaos{}, match.InfrastructureRules, quiet)
 		}
 		left, right, silent := register(t, dial), register(t, dial), newPeer(t, dial())
 		time.Sleep(9 * time.Second) // long enough for a miss
@@ -446,7 +457,7 @@ func TestServer_NoNewMatchWhileShuttingDown(t *testing.T) {
 		matches := 0
 		server.newMatch = func(*slog.Logger) (*match.Match, error) {
 			matches++
-			return match.New(sim.New(1), nil, match.InfrastructureRules, quiet)
+			return match.New(sim.New(1, sim.Levels{}), nil, match.InfrastructureRules, quiet)
 		}
 		register(t, dial)
 		// This one doesn't read, so it takes a while to get rid of it.
@@ -641,7 +652,7 @@ func ends(messages []protocol.Message) []protocol.End {
 func TestServer_EndsTheMatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
-		suddenDeath(server)
+		suddenDeath(server, sim.Levels{})
 		left, right := register(t, dial), register(t, dial)
 		left.received()
 		right.received()
@@ -684,7 +695,7 @@ func TestServer_EndsTheMatch(t *testing.T) {
 func TestServer_PlayerLeavesAfterTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
-		suddenDeath(server)
+		suddenDeath(server, sim.Levels{})
 		left, right := register(t, dial), register(t, dial)
 		time.Sleep(20 * time.Second)
 		require.Len(t, ends(right.received()), 1)
@@ -699,7 +710,7 @@ func TestServer_LogsTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
 		server, dial, _ := newServerWithLog(t, 60, logger)
-		suddenDeath(server)
+		suddenDeath(server, sim.Levels{})
 		left, right := register(t, dial), register(t, dial)
 		time.Sleep(20 * time.Second)
 

@@ -20,6 +20,7 @@ By default that infrastructure is made up, so you can play without a cloud accou
 - A panel with the health of the infrastructure and the latest hits
 - Losing the match when your infrastructure is gone, with a damage report and a rematch
 - Classic rules for a match to 11 points
+- Levels: the longer the match, the faster the ball and the more chaos per miss
 - Prometheus metrics and a Grafana dashboard for a second screen
 - Terminating EC2 instances and deleting EBS volumes on AWS, as a dry run or for real
 - Deleting Compute Engine instances on GCP, as a dry run or for real
@@ -74,6 +75,17 @@ The number of resources sets the length of a match. With the `mock` provider you
 
 If nobody knows how many resources there are, for example with a mock that has none at all, the match never ends under the default rules.
 
+## Levels
+
+Every 4 points the match goes up a level, until level 3. At each level the serve gets faster and every paddle hit speeds the ball up a bit more. Every miss also runs one more chaos action, so a miss at level 3 hits three times. The level before the point counts. The scoreboard shows the level once it has gone up, and a rematch starts at level 1 again.
+
+If an action fails, the rest of that miss is skipped. Levels never change the mode or the `limit`, so a higher level never turns a dry run into a live one.
+
+```bash
+make run ARGS="-levels 5 -level-points 2"   # up to level 5, one level every 2 points
+make run ARGS="-levels 1"                   # no levels
+```
+
 ## Multiplayer
 
 One computer runs the server, both players start a client:
@@ -85,13 +97,15 @@ make client ARGS="-server 192.168.1.23:4321"
 
 Without `-server`, the client looks for a server on the same computer. The first player gets the left side, the second one the right side. Both can use W / S or the arrow keys. A rematch starts once both have pressed Space. If somebody leaves, the other one keeps their side and waits for the next player. Then a new match starts.
 
-The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config`, `-live` and `-rules` like the local game. The clients don't need a config or any credentials. A client only works with a server of the same version.
+The server runs the game and the chaos. It reads `chaos.yaml` and takes `-config`, `-live`, `-rules`, `-levels` and `-level-points` like the local game. The clients don't need a config or any credentials. A client only works with a server of the same version.
 
 | Server flag | Default | |
 |---|---|---|
 | `-addr` | `:4321` | Address to listen on |
 | `-tick-rate` | `60` | Updates per second, has to divide 60. Lower values save bandwidth and add some delay, the game speed stays the same. |
 | `-rules` | `infrastructure` | `classic` to play to 11 points, see [Winning and Losing](#winning-and-losing) |
+| `-levels` | `3` | Highest level, `1` turns levels off, see [Levels](#levels) |
+| `-level-points` | `4` | Points per level |
 | `-metrics-addr` | off | Address for Prometheus, see [Metrics](#metrics) |
 
 There is no password and no encryption. Anybody who can reach the server can join and miss balls on purpose, so keep it in your own network, above all in live mode.
@@ -126,7 +140,7 @@ The active mode is shown at the top of the chaos panel next to the field.
 
 ### What Happens on a Miss
 
-Every missed ball runs one random action against the infrastructure of the player who missed it. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
+Every missed ball runs a random action against the infrastructure of the player who missed it, one more for every [level](#levels) above 1. This happens in the background, so the game keeps going while the cloud is busy. When something breaks, that side of the field lights up, or the whole field on a shared stage.
 
 The chaos panel shows the health of each player and the latest hits. On a shared stage there is one health bar and a count of who hit how much. The health is the share of resources that are left from the start of the match. In a dry run, every resource that would have been destroyed counts as gone, so you can lose a match without losing anything real.
 
@@ -294,6 +308,7 @@ curl localhost:9321/metrics
 | `chaos_pong_points_total` | counter | `player` | Points scored |
 | `chaos_pong_score` | gauge | `player` | Score of the latest match |
 | `chaos_pong_ball_speed` | gauge | | Field units per second, 0 without a match |
+| `chaos_pong_level` | gauge | | Level of the match, 0 without a match |
 | `chaos_pong_chaos_info` | gauge | `mode`, `infrastructure` | Always 1, the labels describe the chaos |
 | `chaos_pong_chaos_actions_total` | counter | `provider`, `action`, `player`, `result` | Chaos actions |
 | `chaos_pong_chaos_action_duration_seconds` | histogram | `provider`, `action` | How long the actions took |
@@ -330,6 +345,8 @@ Every chaos event gets one line. If it failed, the line is a warning:
 ```
 time=2026-12-19T04:49:04.219+01:00 level=INFO msg=chaos match=74d2f768 mode=simulation event=miss-1 player=right provider=mock action=database-drop target=db-0b4dbb029bd542edf success=true message="Dropped database" duration=3.125µs
 ```
+
+At a higher level, the second action of the third miss is `miss-3-2`, and so on.
 
 When a match is decided, a `match won` line names the winner and the reason.
 

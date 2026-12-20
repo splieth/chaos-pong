@@ -51,7 +51,7 @@ var quiet = slog.New(slog.DiscardHandler)
 
 func newMatch(t *testing.T, engine Chaos) *Match {
 	t.Helper()
-	m, err := New(sim.New(1), engine, InfrastructureRules, quiet)
+	m, err := New(sim.New(1, sim.Levels{}), engine, InfrastructureRules, quiet)
 	require.NoError(t, err)
 	return m
 }
@@ -223,7 +223,7 @@ func TestNew_StatusFails(t *testing.T) {
 		return chaos.Status{}, errors.New("no permission")
 	}}
 
-	_, err := New(sim.New(1), engine, InfrastructureRules, quiet)
+	_, err := New(sim.New(1, sim.Levels{}), engine, InfrastructureRules, quiet)
 
 	assert.ErrorContains(t, err, "no permission")
 	assert.Equal(t, 1, engine.closed)
@@ -304,7 +304,7 @@ func TestMatch_SharedStageWithRealEngine(t *testing.T) {
 func TestStep_LogsWhatTheEngineNeverSees(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
-		m, err := New(sim.New(1), &fakeChaos{trigger: hang}, InfrastructureRules, logger)
+		m, err := New(sim.New(1, sim.Levels{}), &fakeChaos{trigger: hang}, InfrastructureRules, logger)
 		require.NoError(t, err)
 		defer m.Close()
 
@@ -330,7 +330,7 @@ func TestMatch_LogsTroubleWithTheChaos(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
 		broken := false
-		m, err := New(sim.New(1), &fakeChaos{trigger: destroy, status: func() (chaos.Status, error) {
+		m, err := New(sim.New(1, sim.Levels{}), &fakeChaos{trigger: destroy, status: func() (chaos.Status, error) {
 			if broken {
 				return chaos.Status{}, errors.New("no permission")
 			}
@@ -357,7 +357,7 @@ func TestClose_CancelledStatusIsNoTrouble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
 		engine := &fakeChaos{trigger: hang}
-		m, err := New(sim.New(1), engine, InfrastructureRules, logger)
+		m, err := New(sim.New(1, sim.Levels{}), engine, InfrastructureRules, logger)
 		require.NoError(t, err)
 		engine.status = func() (chaos.Status, error) { return chaos.Status{}, context.Canceled }
 

@@ -36,7 +36,7 @@ func TestBounceOffWall(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			g := New(1)
+			g := New(1, Levels{})
 			g.Ball.Pos, g.Ball.Dir = tt.pos, tt.dir
 
 			assert.Equal(t, tt.want, g.bounceOffWall())
@@ -84,7 +84,7 @@ func TestMoveBall_PaddleHits(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			g := New(1)
+			g := New(1, Levels{})
 			g.Left.Pos.Y, g.Right.Pos.Y = 100, 100
 			g.Ball = Ball{Pos: tt.from, Dir: tt.dir, Speed: tt.speed}
 
@@ -102,7 +102,7 @@ func TestMoveBall_PaddleHits(t *testing.T) {
 
 func TestMoveBall_DiagonalMissIsAPoint(t *testing.T) {
 	// The straight line ends level with the paddle, but passes above it.
-	g := New(1)
+	g := New(1, Levels{})
 	g.Left.Pos.Y = 200
 	g.Ball = Ball{Pos: geom.Vector{X: 125, Y: 0}, Dir: geom.Vector{X: -1, Y: 1}, Speed: 300}
 
@@ -110,7 +110,7 @@ func TestMoveBall_DiagonalMissIsAPoint(t *testing.T) {
 }
 
 func TestMoveBall_FastBallBouncesOffTheWallIntoThePaddle(t *testing.T) {
-	g := New(1)
+	g := New(1, Levels{})
 	g.Ball = Ball{Pos: geom.Vector{X: 125, Y: 50}, Dir: geom.Vector{X: -1, Y: -1}, Speed: 150}
 
 	assert.Equal(t, noWall, g.moveBall())
@@ -120,7 +120,7 @@ func TestMoveBall_FastBallBouncesOffTheWallIntoThePaddle(t *testing.T) {
 func TestStep_FullHeightPaddlesNeverMiss(t *testing.T) {
 	for _, speed := range []float64{10, 26, 100, 1000} {
 		for seed := range uint64(5) {
-			g := New(seed)
+			g := New(seed, Levels{})
 			g.Left.Height, g.Right.Height = FieldHeight, FieldHeight
 			g.Ball.Speed = speed
 
@@ -136,12 +136,13 @@ func TestStep_FullHeightPaddlesNeverMiss(t *testing.T) {
 // --- Points and serve ---
 
 func TestNew(t *testing.T) {
-	g := New(1)
+	g := New(1, Levels{})
 
 	assert.Equal(t, View{
 		Ball:  geom.Vector{X: 590, Y: 285},
 		Left:  geom.Vector{X: 0, Y: 0},
 		Right: geom.Vector{X: 1155, Y: 0},
+		Level: 1,
 	}, g.View())
 }
 
@@ -155,7 +156,7 @@ func TestStep_MissGivesTheOtherSideAPoint(t *testing.T) {
 	}
 	for side, tt := range tests {
 		t.Run(string(side), func(t *testing.T) {
-			g := New(1)
+			g := New(1, Levels{})
 			g.Ball = tt.ball
 
 			assert.Equal(t, Events{Missed: side}, g.Step(Input{}))
@@ -180,11 +181,11 @@ func TestStep_MissGivesTheOtherSideAPoint(t *testing.T) {
 }
 
 func TestStep_NoEventsWhileTheBallIsInPlay(t *testing.T) {
-	assert.Equal(t, Events{}, New(1).Step(Input{}))
+	assert.Equal(t, Events{}, New(1, Levels{}).Step(Input{}))
 }
 
 func TestStep_MovesEachPaddleOnItsOwn(t *testing.T) {
-	g := New(1)
+	g := New(1, Levels{})
 	g.Left.Pos.Y, g.Right.Pos.Y = 100, 100
 
 	g.Step(Input{Left: Up, Right: Down})
@@ -206,7 +207,7 @@ func follow(p Paddle, b Ball) Move {
 // play runs a match in which both paddles follow the ball, so there are
 // plenty of random bounces.
 func play(seed uint64) *Game {
-	g := New(seed)
+	g := New(seed, Levels{})
 	for range 3000 {
 		g.Step(Input{Left: follow(g.Left, g.Ball), Right: follow(g.Right, g.Ball)})
 	}
@@ -214,8 +215,14 @@ func play(seed uint64) *Game {
 }
 
 func TestStep_EveryMissIsOnePoint(t *testing.T) {
+	for _, levels := range []Levels{{}, DefaultLevels, {Max: 10, Points: 1}} {
+		everyMissIsOnePoint(t, levels)
+	}
+}
+
+func everyMissIsOnePoint(t *testing.T, levels Levels) {
 	for seed := range uint64(20) {
-		g := New(seed)
+		g := New(seed, levels)
 		var want Score
 		for tick := range 5000 {
 			// Only the right player does anything, so both of them score.
@@ -228,10 +235,10 @@ func TestStep_EveryMissIsOnePoint(t *testing.T) {
 
 			pos := g.Ball.Pos
 			onField := pos.X >= 0 && pos.X <= FieldWidth-BallSize && pos.Y >= 0 && pos.Y <= FieldHeight-BallSize
-			require.True(t, onField, "seed %d, tick %d: ball at %v", seed, tick, pos)
-			require.Equal(t, want, g.Score, "seed %d, tick %d", seed, tick)
+			require.True(t, onField, "%v, seed %d, tick %d: ball at %v", levels, seed, tick, pos)
+			require.Equal(t, want, g.Score, "%v, seed %d, tick %d", levels, seed, tick)
 		}
-		assert.Positive(t, want.Right, "seed %d", seed)
+		assert.Positive(t, want.Right, "%v, seed %d", levels, seed)
 	}
 }
 
