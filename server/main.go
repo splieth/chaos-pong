@@ -26,6 +26,7 @@ func main() {
 	configPath := flag.String("config", "", "path to the chaos config (default \""+chaos.DefaultConfigPath+"\" if it exists)")
 	live := flag.Bool("live", false, "allow mode live, which destroys real resources")
 	rules := match.RulesFlag(flag.CommandLine)
+	levels := sim.LevelFlags(flag.CommandLine)
 	metricsAddr := metrics.Flag(flag.CommandLine)
 	logs := logging.Flags(flag.CommandLine)
 	flag.Parse()
@@ -42,7 +43,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop) // a second Ctrl-C kills the server right away
 	stats := metrics.New()
-	game, err := multiplayer.NewServer(ctx, cfg, *rules, *tickRate, logger, stats)
+	game, err := multiplayer.NewServer(ctx, cfg, *rules, *levels, *tickRate, logger, stats)
 	if err != nil {
 		logging.Fatal(logger, "the server can't start", err)
 	}
@@ -59,7 +60,7 @@ func main() {
 	}
 	context.AfterFunc(ctx, func() { _ = server.Close() })
 
-	logger.Info("waiting for players", "addr", *addr, "rules", string(*rules), "chaos", cfg)
+	logger.Info("waiting for players", "addr", *addr, "rules", string(*rules), "levels", *levels, "chaos", cfg)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		logging.Fatal(logger, "the server stopped", err)
 	}

@@ -5,7 +5,8 @@ import "github.com/splieth/chaos-pong/sim/geom"
 // BallSize is the width and height of the ball.
 const BallSize = 26
 
-// initialBallSpeed is the speed after each serve. Every paddle hit adds one.
+// initialBallSpeed is the speed at the first serve. Every paddle hit adds one,
+// higher levels add more.
 const initialBallSpeed = 10
 
 // Ball is a square as far as collisions are concerned. Pos is its top left

@@ -439,7 +439,7 @@
       "gridPos": {
         "x": 12,
         "y": 6,
-        "w": 12,
+        "w": 9,
         "h": 8
       },
       "targets": [
@@ -484,6 +484,57 @@
       },
       "description": "In field units per second. Every paddle hit makes the ball faster, every serve resets it.",
       "id": 7
+    },
+    {
+      "type": "stat",
+      "title": "Level",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 21,
+        "y": 6,
+        "w": 3,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "chaos_pong_level",
+          "legendFormat": "level",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 11
     },
     {
       "type": "stat",

@@ -180,7 +180,7 @@ func TestTwoClients_PlayTheSameMatch(t *testing.T) {
 			right := join(t, dial)
 			synctest.Wait()
 			assert.Empty(t, left.View().Notice)
-			assert.Equal(t, sim.New(0).View(), left.View().Field)
+			assert.Equal(t, sim.New(0, sim.Levels{}).View(), left.View().Field)
 
 			// The right player may use W and S as well.
 			play(left, right, time.Second/2, sim.Input{}, sim.Input{Left: sim.Down})
@@ -334,7 +334,7 @@ func TestClient_Rematch(t *testing.T) {
 
 // suddenDeath gives every player a single resource, so the first miss decides
 // the match.
-func suddenDeath(server *Server) {
+func suddenDeath(server *Server, levels sim.Levels) {
 	cfg := chaos.DefaultConfig()
 	cfg.Logger = quiet
 	cfg.Providers = map[string]chaos.ProviderConfig{
@@ -345,14 +345,14 @@ func suddenDeath(server *Server) {
 		if err != nil {
 			return nil, err
 		}
-		return match.New(sim.New(1), engine, match.InfrastructureRules, logger)
+		return match.New(sim.New(1, levels), engine, match.InfrastructureRules, logger)
 	}
 }
 
 func TestTwoClients_Rematch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server, dial, _ := newServer(t, 60)
-		suddenDeath(server)
+		suddenDeath(server, sim.Levels{Max: 3, Points: 1})
 		left, right := join(t, dial), join(t, dial)
 
 		play(left, right, 20*time.Second, sim.Input{}, sim.Input{})
@@ -365,6 +365,7 @@ func TestTwoClients_Rematch(t *testing.T) {
 		assert.Equal(t, 1, view.Damage(loser))
 		field := view.Field
 		assert.Equal(t, 1, points(field.Score, view.Outcome.Winner), "the last point is on screen")
+		assert.Equal(t, 2, field.Level, "the point raised it")
 		play(left, right, time.Second, sim.Input{Left: sim.Down}, sim.Input{Left: sim.Down})
 		assert.Equal(t, field, left.View().Field, "the game stands still")
 
@@ -380,6 +381,7 @@ func TestTwoClients_Rematch(t *testing.T) {
 			assert.False(t, view.Over())
 			assert.Empty(t, view.Hits)
 			assert.Empty(t, view.Notice)
+			assert.Equal(t, 1, view.Field.Level, "a new match starts at the bottom")
 			assert.Equal(t, map[string]chaos.Resources{
 				"left": {Total: 1, Remaining: 1}, "right": {Total: 1, Remaining: 1},
 			}, view.Status.Players)

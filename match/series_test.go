@@ -207,7 +207,7 @@ func TestSeries_CloseWhileStarting(t *testing.T) {
 func TestSeries_RealMatches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		series, err := NewSeries(func() (Round, error) {
-			return New(sim.New(1), scripted([]chaos.Status{separate(1, 1, 1)}), InfrastructureRules, quiet)
+			return New(sim.New(1, sim.Levels{}), scripted([]chaos.Status{separate(1, 1, 1)}), InfrastructureRules, quiet)
 		}, quiet)
 		require.NoError(t, err)
 		defer series.Close()

@@ -67,7 +67,7 @@ func (p *playback) catchUp() {
 // just appears in the center.
 func (p *playback) view() sim.View {
 	if len(p.states) == 0 {
-		return sim.New(0).View()
+		return sim.New(0, sim.Levels{}).View()
 	}
 	from := p.states[0]
 	to := from
@@ -87,6 +87,7 @@ func (p *playback) view() sim.View {
 		Left:  between(from.Left, to.Left, progress),
 		Right: between(from.Right, to.Right, progress),
 		Score: sim.Score(from.Score),
+		Level: from.Level,
 	}
 	if from.Score == to.Score {
 		view.Ball = between(from.Ball, to.Ball, progress)

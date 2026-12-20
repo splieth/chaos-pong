@@ -169,7 +169,7 @@ func TestJudge_GoesOn(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				m, err := New(sim.New(1), scripted(tt.statuses), tt.rules, quiet)
+				m, err := New(sim.New(1, sim.Levels{}), scripted(tt.statuses), tt.rules, quiet)
 				require.NoError(t, err)
 				defer m.Close()
 
@@ -219,7 +219,7 @@ func TestStep_StandsStillOnceOver(t *testing.T) {
 
 func TestCountPoints(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m, err := New(sim.New(1), scripted([]chaos.Status{separate(1, 1, 1)}), ClassicRules, quiet)
+		m, err := New(sim.New(1, sim.Levels{}), scripted([]chaos.Status{separate(1, 1, 1)}), ClassicRules, quiet)
 		require.NoError(t, err)
 		defer m.Close()
 
@@ -236,7 +236,7 @@ func TestCountPoints(t *testing.T) {
 }
 
 func TestCountPoints_WithoutChaos(t *testing.T) {
-	m, err := New(sim.New(1), nil, ClassicRules, quiet)
+	m, err := New(sim.New(1, sim.Levels{}), nil, ClassicRules, quiet)
 	require.NoError(t, err)
 
 	for range ClassicPoints {
@@ -249,7 +249,7 @@ func TestCountPoints_WithoutChaos(t *testing.T) {
 func TestEnd_LogsTheWinner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, log := logtest.New()
-		m, err := New(sim.New(1), scripted([]chaos.Status{separate(1, 1, 1)}), InfrastructureRules, logger)
+		m, err := New(sim.New(1, sim.Levels{}), scripted([]chaos.Status{separate(1, 1, 1)}), InfrastructureRules, logger)
 		require.NoError(t, err)
 		defer m.Close()
 
@@ -296,7 +296,7 @@ func TestStatus_TakesOffWhatIsDestroyed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				misses := max(1, len(tt.results), len(tt.statuses)-1)
-				m, err := New(sim.New(1), scripted(tt.statuses, tt.results...), ClassicRules, quiet)
+				m, err := New(sim.New(1, sim.Levels{}), scripted(tt.statuses, tt.results...), ClassicRules, quiet)
 				require.NoError(t, err)
 				defer m.Close()
 				original := tt.statuses[len(tt.statuses)-1].Players[string(sim.Left)]

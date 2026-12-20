@@ -1,5 +1,5 @@
 // Package match plays Pong with consequences: every missed ball hits the
-// infrastructure of the player who missed it.
+// infrastructure of the player who missed it, once per level.
 package match
 
 import (
@@ -87,8 +87,9 @@ type Match struct {
 }
 
 type miss struct {
-	id     string
-	player sim.Side
+	id      string
+	player  sim.Side
+	actions int // the level at the miss
 }
 
 // report is what the worker sends back for each miss.
@@ -134,22 +135,31 @@ func New(game *sim.Game, engine Chaos, rules Rules, logger *slog.Logger) (*Match
 	return m, nil
 }
 
-// work handles one miss after the other until the queue is closed.
+// work handles one miss after the other until the queue is closed. A failed
+// action ends the chaos of its miss, the next ones would most likely fail too.
 func (m *Match) work(ctx context.Context, status chaos.Status, queue <-chan miss, reports chan<- report) {
 	defer close(reports)
 	for miss := range queue {
-		event := chaos.Event{ID: miss.id, Player: string(miss.player)}
-		hit := Hit{Player: miss.player, Result: m.engine.Trigger(ctx, event)}
+		for n := range miss.actions {
+			event := chaos.Event{ID: miss.id, Player: string(miss.player)}
+			if n > 0 {
+				event.ID = fmt.Sprintf("%s-%d", miss.id, n+1)
+			}
+			hit := Hit{Player: miss.player, Result: m.engine.Trigger(ctx, event)}
 
-		if current, err := m.engine.Status(ctx); err == nil {
-			status = current
-		} else {
-			status.Players = nil // better unknown than outdated
-			if ctx.Err() == nil {
-				m.logger.Warn("can't read the chaos status", "err", err)
+			if current, err := m.engine.Status(ctx); err == nil {
+				status = current
+			} else {
+				status.Players = nil // better unknown than outdated
+				if ctx.Err() == nil {
+					m.logger.Warn("can't read the chaos status", "err", err)
+				}
+			}
+			reports <- report{hit: hit, status: status}
+			if !hit.Result.Success {
+				break
 			}
 		}
-		reports <- report{hit: hit, status: status}
 	}
 }
 
@@ -158,6 +168,7 @@ func (m *Match) work(ctx context.Context, status chaos.Status, queue <-chan miss
 // stands still, but the chaos of earlier misses still comes in.
 func (m *Match) Step(in sim.Input) []Hit {
 	var missed sim.Side
+	level := m.Game.Level() // the point may raise it
 	if m.outcome.Winner == "" {
 		missed = m.Game.Step(in).Missed
 		m.countPoints()
@@ -171,7 +182,7 @@ func (m *Match) Step(in sim.Input) []Hit {
 		m.misses++
 		id := fmt.Sprintf("miss-%d", m.misses)
 		select {
-		case m.queue <- miss{id: id, player: missed}:
+		case m.queue <- miss{id: id, player: missed, actions: level}:
 		default:
 			result := chaos.Failed("", "too much chaos at once")
 			result.Timestamp = time.Now()
