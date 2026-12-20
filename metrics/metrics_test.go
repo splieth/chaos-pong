@@ -68,7 +68,7 @@ func resources(left, right chaos.Resources) chaos.Status {
 
 func watch(t *testing.T, m *Metrics, engine match.Chaos) *Match {
 	t.Helper()
-	pong, err := match.New(sim.New(1), engine, quiet)
+	pong, err := match.New(sim.New(1), engine, match.InfrastructureRules, quiet)
 	require.NoError(t, err)
 	return m.Watch(pong)
 }

@@ -28,6 +28,14 @@ const (
 	Right Side = "right"
 )
 
+// Other returns the opponent.
+func (s Side) Other() Side {
+	if s == Left {
+		return Right
+	}
+	return Left
+}
+
 // Move is what a player wants to do with their paddle.
 type Move int
 

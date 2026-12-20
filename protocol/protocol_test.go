@@ -16,17 +16,18 @@ var examples = map[string]struct {
 	message Message
 	wire    string
 }{
-	"register": {Register{}, `{"v":1,"type":"register","data":{}}`},
-	"input":    {Input{Move: sim.Up}, `{"v":1,"type":"input","data":{"move":-1}}`},
+	"register": {Register{}, `{"v":2,"type":"register","data":{}}`},
+	"input":    {Input{Move: sim.Up}, `{"v":2,"type":"input","data":{"move":-1}}`},
+	"rematch":  {Rematch{}, `{"v":2,"type":"rematch","data":{}}`},
 	"registered": {
 		Registered{Side: sim.Left, Mode: chaos.Simulation, Infrastructure: chaos.Shared},
-		`{"v":1,"type":"registered","data":{"side":"left","mode":"simulation","infrastructure":"shared"}}`,
+		`{"v":2,"type":"registered","data":{"side":"left","mode":"simulation","infrastructure":"shared"}}`,
 	},
 	"start": {
 		Start{Resources: map[sim.Side]Resources{sim.Left: {Total: 10, Remaining: 10}}},
-		`{"v":1,"type":"start","data":{"resources":{"left":{"total":10,"remaining":10}}}}`,
+		`{"v":2,"type":"start","data":{"resources":{"left":{"total":10,"remaining":10}}}}`,
 	},
-	"start, health unknown": {Start{}, `{"v":1,"type":"start","data":{}}`},
+	"start, health unknown": {Start{}, `{"v":2,"type":"start","data":{}}`},
 	"state": {
 		State{
 			Tick:  42,
@@ -35,7 +36,7 @@ var examples = map[string]struct {
 			Right: Point{X: 1155, Y: 4},
 			Score: Score{Left: 5, Right: 6},
 		},
-		`{"v":1,"type":"state","data":{"tick":42,"ball":{"x":1.5,"y":2},"left":{"x":0,"y":3},
+		`{"v":2,"type":"state","data":{"tick":42,"ball":{"x":1.5,"y":2},"left":{"x":0,"y":3},
 			"right":{"x":1155,"y":4},"score":{"left":5,"right":6}}}`,
 	},
 	"hit": {
@@ -47,15 +48,18 @@ var examples = map[string]struct {
 			Repeated:  true,
 			Resources: map[sim.Side]Resources{sim.Right: {Total: 10, Remaining: 9}},
 		},
-		`{"v":1,"type":"hit","data":{"player":"right","success":true,"target":"i-1",
+		`{"v":2,"type":"hit","data":{"player":"right","success":true,"target":"i-1",
 			"message":"Terminated instance","repeated":true,"resources":{"right":{"total":10,"remaining":9}}}}`,
 	},
 	"failed hit": {
 		Hit{Player: sim.Left, Message: "timeout"},
-		`{"v":1,"type":"hit","data":{"player":"left","success":false,"message":"timeout"}}`,
+		`{"v":2,"type":"hit","data":{"player":"left","success":false,"message":"timeout"}}`,
 	},
-	"end":       {End{Winner: sim.Right}, `{"v":1,"type":"end","data":{"winner":"right"}}`},
-	"abandoned": {End{}, `{"v":1,"type":"end","data":{}}`},
+	"end": {
+		End{Winner: sim.Right, Reason: "Left has no infrastructure left"},
+		`{"v":2,"type":"end","data":{"winner":"right","reason":"Left has no infrastructure left"}}`,
+	},
+	"abandoned": {End{}, `{"v":2,"type":"end","data":{}}`},
 }
 
 func TestEncode(t *testing.T) {
@@ -97,7 +101,7 @@ func TestDecode_EveryTypeHasAnExample(t *testing.T) {
 }
 
 func TestDecode_IgnoresUnknownFields(t *testing.T) {
-	message, err := Decode([]byte(`{"v":1,"type":"input","data":{"move":1,"turbo":true},"new":1}`))
+	message, err := Decode([]byte(`{"v":2,"type":"input","data":{"move":1,"turbo":true},"new":1}`))
 
 	require.NoError(t, err)
 	assert.Equal(t, Input{Move: sim.Down}, message)
@@ -109,13 +113,13 @@ func TestDecode_Invalid(t *testing.T) {
 	}{
 		"empty":             {"", "malformed message"},
 		"old protocol":      {"m abc 1", "malformed message"},
-		"cut off":           {`{"v":1,"type":"inp`, "malformed message"},
+		"cut off":           {`{"v":2,"type":"inp`, "malformed message"},
 		"not an object":     {`[1]`, "malformed message"},
-		"two messages":      {`{"v":1,"type":"register","data":{}}{}`, "malformed message"},
-		"unknown type":      {`{"v":1,"type":"teleport","data":{}}`, `unknown message type "teleport"`},
-		"no type":           {`{"v":1,"data":{}}`, `unknown message type ""`},
-		"no data":           {`{"v":1,"type":"input"}`, "malformed input message"},
-		"wrong type inside": {`{"v":1,"type":"input","data":{"move":"up"}}`, "malformed input message"},
+		"two messages":      {`{"v":2,"type":"register","data":{}}{}`, "malformed message"},
+		"unknown type":      {`{"v":2,"type":"teleport","data":{}}`, `unknown message type "teleport"`},
+		"no type":           {`{"v":2,"data":{}}`, `unknown message type ""`},
+		"no data":           {`{"v":2,"type":"input"}`, "malformed input message"},
+		"wrong type inside": {`{"v":2,"type":"input","data":{"move":"up"}}`, "malformed input message"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -130,8 +134,8 @@ func TestDecode_Invalid(t *testing.T) {
 
 func TestDecode_OtherVersion(t *testing.T) {
 	for _, raw := range []string{
-		`{"v":2,"type":"input","data":{"move":1}}`,
-		`{"v":2,"type":"teleport"}`,
+		`{"v":1,"type":"input","data":{"move":1}}`,
+		`{"v":3,"type":"teleport"}`,
 		`{"type":"input","data":{"move":1}}`,
 	} {
 		message, err := Decode([]byte(raw))
@@ -147,7 +151,7 @@ func FuzzDecode(f *testing.F) {
 		f.Add([]byte(tt.wire))
 	}
 	f.Add([]byte(`null`))
-	f.Add([]byte(`{"v":1,"type":"state","data":null}`))
+	f.Add([]byte(`{"v":2,"type":"state","data":null}`))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		message, err := Decode(raw)

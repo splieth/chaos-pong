@@ -79,7 +79,7 @@ func TestConn_SkipsWhatItCantRead(t *testing.T) {
 		conn, other := pairWithLog(t, logger)
 
 		go func() {
-			for _, raw := range []string{"m abc 1", "", `{"v":1,"type":"teleport","data":{}}`, `{"v":1,"type":"input","data":{"move":-1}}`} {
+			for _, raw := range []string{"m abc 1", "", `{"v":2,"type":"teleport","data":{}}`, `{"v":2,"type":"input","data":{"move":-1}}`} {
 				assert.NoError(t, other.WriteMessage(websocket.TextMessage, []byte(raw)))
 			}
 			other.Close()
@@ -139,7 +139,7 @@ func TestConn_AnySignOfLifeIsEnough(t *testing.T) {
 			return ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
 		}},
 		"messages": {false, func(ws *websocket.Conn) error {
-			return ws.WriteMessage(websocket.TextMessage, []byte(`{"v":1,"type":"register","data":{}}`))
+			return ws.WriteMessage(websocket.TextMessage, []byte(`{"v":2,"type":"register","data":{}}`))
 		}},
 	}
 	for name, tt := range tests {

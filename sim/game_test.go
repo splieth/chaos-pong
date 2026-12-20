@@ -239,3 +239,8 @@ func TestStep_SameSeedSameMatch(t *testing.T) {
 	assert.Equal(t, play(42), play(42))
 	assert.NotEqual(t, play(42).Ball, play(43).Ball)
 }
+
+func TestSide_Other(t *testing.T) {
+	assert.Equal(t, Right, Left.Other())
+	assert.Equal(t, Left, Right.Other())
+}

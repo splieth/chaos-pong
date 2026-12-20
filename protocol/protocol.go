@@ -1,7 +1,7 @@
 // Package protocol defines what client and server send each other. Every
 // message is a JSON object with the version, the type and the data:
 //
-//	{"v":1,"type":"input","data":{"move":-1}}
+//	{"v":2,"type":"input","data":{"move":-1}}
 package protocol
 
 import (
@@ -12,7 +12,7 @@ import (
 
 // Version goes up whenever older clients or servers would misread a message.
 // New fields are fine without it, the other side ignores them.
-const Version = 1
+const Version = 2
 
 // ErrVersion means that the other side speaks another version.
 var ErrVersion = errors.New("protocol version mismatch")
@@ -32,6 +32,7 @@ var decoders = map[string]func(json.RawMessage) (Message, error){
 	State{}.name():      decode[State],
 	Hit{}.name():        decode[Hit],
 	End{}.name():        decode[End],
+	Rematch{}.name():    decode[Rematch],
 }
 
 func decode[M Message](data json.RawMessage) (Message, error) {

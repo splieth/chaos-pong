@@ -21,6 +21,10 @@ type Input struct {
 	Move sim.Move `json:"move"`
 }
 
+// Rematch asks for another match after the End of one with a winner. The
+// server starts it once both players have asked.
+type Rematch struct{}
+
 // --- From the server ---
 
 // Registered answers Register. Without a free side, the server hangs up.
@@ -55,9 +59,11 @@ type Hit struct {
 	Resources map[sim.Side]Resources `json:"resources,omitempty"` // after the hit
 }
 
-// End finishes the match. The next Start begins a new one.
+// End finishes the match. The next Start begins a new one. Hits of earlier
+// misses may still follow.
 type End struct {
 	Winner sim.Side `json:"winner,omitempty"` // empty if the match was called off
+	Reason string   `json:"reason,omitempty"` // why the other one lost
 }
 
 // --- Parts of messages ---
@@ -87,3 +93,4 @@ func (Start) name() string      { return "start" }
 func (State) name() string      { return "state" }
 func (Hit) name() string        { return "hit" }
 func (End) name() string        { return "end" }
+func (Rematch) name() string    { return "rematch" }
